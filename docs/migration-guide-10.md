@@ -97,7 +97,12 @@ Take it out of your connection strings.
 Weasel had code that worked around multiplexing, falling back to the asynchronous path where Npgsql refused
 synchronous I/O. That is gone too ([weasel#812](https://github.com/JasperFx/weasel/issues/812)).
 
-On `net10.0`, `Npgsql.EntityFrameworkCore.PostgreSQL` stays on 10.x, which runs on Npgsql 11.
+On `net10.0`, `Npgsql.EntityFrameworkCore.PostgreSQL` stays on 10.x, which is built against Npgsql 10 and runs on
+Npgsql 11 except where it creates or drops a database. Its admin connection sets
+`NpgsqlConnectionStringBuilder.Multiplexing`, which Npgsql 11 removed, so creating or dropping a database through
+the provider (`EnsureCreated` or `Migrate` on a database that is not there yet, `EnsureDeleted`,
+`dotnet ef database drop`) throws `MissingMethodException`. On `net10.0`, create and drop the database outside
+EF Core. The 11.x provider, on `net11.0`, is built against Npgsql 11.
 
 ### AdvisoryLock without DistributedLock
 
