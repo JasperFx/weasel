@@ -32,8 +32,9 @@ connection strings. The other packages follow the target framework, so `net10.0`
 releases and `net11.0` moves to the .NET 11 ones.
 
 `Weasel.EntityFrameworkCore` is tested against the SQL Server, Npgsql and Firebird EF Core providers on both
-frameworks. Oracle's EF Core provider has no EF Core 11 release yet, so Oracle with EF Core works on `net10.0`
-only. Pomelo's MySQL provider has no EF Core 10 release, so the MySQL half of the EF Core tests is compiled
+frameworks. On `net10.0` the Npgsql provider is 10.x, built against Npgsql 10, and it cannot create or drop a
+database on Npgsql 11 (see the migration guide). Oracle's EF Core provider has no EF Core 11 release yet, so
+Oracle with EF Core works on `net10.0` only. Pomelo's MySQL provider has no EF Core 10 release, so the MySQL half of the EF Core tests is compiled
 out. `Weasel.MySql` itself is unaffected.
 
 `Patched.DistributedLock.Postgres` and the `System.Security.Cryptography.Pkcs` override are gone.
