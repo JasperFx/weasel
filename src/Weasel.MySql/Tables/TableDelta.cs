@@ -265,31 +265,15 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithReason,
             return;
         }
 
-        // Handle column changes
-        if (Columns != null)
-        {
-            foreach (var column in Columns.Missing)
-            {
-                writer.WriteLine(
-                    $"ALTER TABLE {Expected.Identifier.QualifiedName} ADD COLUMN {column.ToDeclaration()};");
-            }
-
-            foreach (var column in Columns.Extras)
-            {
-                writer.WriteLine($"ALTER TABLE {Expected.Identifier.QualifiedName} DROP COLUMN {SchemaUtils.QuoteName(column.Name)};");
-            }
-
-            foreach (var change in Columns.Different)
-            {
-                writer.WriteLine(
-                    $"ALTER TABLE {Expected.Identifier.QualifiedName} MODIFY COLUMN {change.Expected.ToDeclaration()};");
-            }
-        }
-
-        // Ordering matters, and it is not symmetric: InnoDB refuses to drop an index that a
-        // foreign key still needs (error 1553), and refuses to add a foreign key that has no
-        // covering index. So every constraint comes off first, then indexes are reshaped, then
-        // the constraints go back on against the indexes they need.
+        // Ordering matters, and it is not symmetric:
+        //   * InnoDB refuses to drop an index that a foreign key still needs (error 1553), and refuses
+        //     to add a foreign key that has no covering index.
+        //   * Dropping a column takes MySQL's indexes on it with it, so a DROP INDEX written after the
+        //     DROP COLUMN fails (error 1091) once the column has gone -- and MySQL DDL does not roll
+        //     back, so the table is left half migrated. A column in a foreign key cannot be dropped
+        //     at all while the constraint is there (error 1828).
+        // So constraints come off first, then indexes, then the columns change, then indexes and
+        // finally constraints go back on against the columns and indexes they need.
         if (ForeignKeys != null)
         {
             foreach (var fk in ForeignKeys.Extras)
@@ -315,6 +299,33 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithReason,
             foreach (var change in Indexes.Different)
             {
                 writer.WriteLine($"DROP INDEX {SchemaUtils.QuoteName(change.Actual.Name)} ON {Expected.Identifier.QualifiedName};");
+            }
+        }
+
+        if (Columns != null)
+        {
+            foreach (var column in Columns.Missing)
+            {
+                writer.WriteLine(
+                    $"ALTER TABLE {Expected.Identifier.QualifiedName} ADD COLUMN {column.ToDeclaration()};");
+            }
+
+            foreach (var column in Columns.Extras)
+            {
+                writer.WriteLine($"ALTER TABLE {Expected.Identifier.QualifiedName} DROP COLUMN {SchemaUtils.QuoteName(column.Name)};");
+            }
+
+            foreach (var change in Columns.Different)
+            {
+                writer.WriteLine(
+                    $"ALTER TABLE {Expected.Identifier.QualifiedName} MODIFY COLUMN {change.Expected.ToDeclaration()};");
+            }
+        }
+
+        if (Indexes != null)
+        {
+            foreach (var change in Indexes.Different)
+            {
                 writer.WriteLine(change.Expected.ToDDL(Expected));
             }
 
@@ -361,7 +372,25 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithReason,
             return;
         }
 
-        // Rollback column changes
+        // The same ordering as WriteUpdate, for the same reasons: a rollback drops the columns the
+        // update added, so the constraints and indexes the update put on them have to come off first.
+        if (ForeignKeys != null)
+        {
+            foreach (var fk in ForeignKeys.Missing)
+            {
+                writer.WriteLine(
+                    $"ALTER TABLE {Expected.Identifier.QualifiedName} DROP FOREIGN KEY {SchemaUtils.QuoteName(fk.Name)};");
+            }
+        }
+
+        if (Indexes != null)
+        {
+            foreach (var index in Indexes.Missing)
+            {
+                writer.WriteLine($"DROP INDEX {SchemaUtils.QuoteName(index.Name)} ON {Expected.Identifier.QualifiedName};");
+            }
+        }
+
         if (Columns != null)
         {
             foreach (var column in Columns.Missing)
@@ -382,29 +411,16 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithReason,
             }
         }
 
-        // Rollback index changes
         if (Indexes != null)
         {
-            foreach (var index in Indexes.Missing)
-            {
-                writer.WriteLine($"DROP INDEX {SchemaUtils.QuoteName(index.Name)} ON {Expected.Identifier.QualifiedName};");
-            }
-
             foreach (var index in Indexes.Extras)
             {
                 writer.WriteLine(index.ToDDL(Expected));
             }
         }
 
-        // Rollback foreign key changes
         if (ForeignKeys != null)
         {
-            foreach (var fk in ForeignKeys.Missing)
-            {
-                writer.WriteLine(
-                    $"ALTER TABLE {Expected.Identifier.QualifiedName} DROP FOREIGN KEY {SchemaUtils.QuoteName(fk.Name)};");
-            }
-
             foreach (var fk in ForeignKeys.Extras)
             {
                 writer.WriteLine(fk.ToDDL(Expected));
