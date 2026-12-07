@@ -42,7 +42,7 @@ Objects in the `main` schema omit the schema prefix in generated DDL. Objects in
 
 SQLite has restricted ALTER TABLE support compared to PostgreSQL or SQL Server:
 
-- **Supported:** ADD COLUMN (nullable or with DEFAULT), DROP COLUMN (3.35+), RENAME COLUMN (3.25+)
+- **Supported:** ADD COLUMN (nullable or with a constant DEFAULT), DROP COLUMN (3.35+), RENAME COLUMN (3.25+)
 - **Not supported:** ADD CONSTRAINT, DROP CONSTRAINT, most ALTER COLUMN changes
 
 When a schema change cannot be applied incrementally, Weasel automatically handles table recreation: create new table, copy data, drop old table, rename.

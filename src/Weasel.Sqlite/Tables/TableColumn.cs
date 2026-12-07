@@ -243,6 +243,36 @@ public class TableColumn: ITableColumn
         return $"ALTER TABLE {table.Identifier} DROP COLUMN {QuotedName};";
     }
 
+    /// <summary>
+    ///     Whether <c>ALTER TABLE ... ADD COLUMN</c> would refuse this column's default on a table
+    ///     that already has rows (weasel#928).
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         SQLite fills the existing rows with the default without evaluating it per row, so it
+    ///         only accepts a default it can reduce to a value up front: a numeric, string or blob
+    ///         literal, <c>NULL</c>, <c>TRUE</c> or <c>FALSE</c>, optionally signed or in parentheses.
+    ///         Anything else, <c>CURRENT_TIMESTAMP</c> and <c>(datetime('now'))</c> included, fails
+    ///         with "Cannot add a column with non-constant default", but only once the table has a
+    ///         row, so the failure never shows on an empty table.
+    ///     </para>
+    ///     <para>
+    ///         Errs on the side of "not constant". A default this does not recognize as a literal
+    ///         makes the delta rebuild the table, which is always correct, only slower; the other
+    ///         mistake fails the migration.
+    ///     </para>
+    /// </remarks>
+    internal bool HasNonConstantDefault()
+    {
+        var expression = DefaultExpression?.Trim();
+        if (expression.IsEmpty())
+        {
+            return false;
+        }
+
+        return !SqliteConstantDefault.IsConstant(expression);
+    }
+
     public virtual bool CanAdd()
     {
         // SQLite allows adding columns if they are nullable or have a default value
