@@ -171,7 +171,11 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithRebuild
         if (RequiresTableRecreation)
         {
             // Table recreation is effectively an Invalid state that requires drop+create
-            InvalidReason = "SQLite cannot make this change with ALTER TABLE, so the table has to be rebuilt";
+            var nonConstantDefaults = addedColumnsWithNonConstantDefaults().Select(x => x.Name).ToArray();
+            InvalidReason = nonConstantDefaults.Any() && !otherChangesRequireRecreation()
+                ? $"SQLite cannot add column(s) {nonConstantDefaults.Join(", ")} with ALTER TABLE because their default " +
+                  "is not a constant, so the table has to be rebuilt"
+                : "SQLite cannot make this change with ALTER TABLE, so the table has to be rebuilt";
             return SchemaPatchDifference.Invalid;
         }
 
@@ -211,6 +215,42 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithRebuild
     }
 
     private bool requiresTableRecreation()
+    {
+        return otherChangesRequireRecreation() || addedColumnsWithNonConstantDefaults().Any();
+    }
+
+    /// <summary>
+    ///     The columns being added whose default SQLite will not take in <c>ALTER TABLE ... ADD
+    ///     COLUMN</c> once the table has a row (weasel#928).
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         "Cannot add a column with non-constant default": SQLite refuses
+    ///         <c>DEFAULT (datetime('now'))</c>, <c>DEFAULT CURRENT_TIMESTAMP</c> and every other
+    ///         expression default in <c>ADD COLUMN</c>, but only when the table holds a row. The delta
+    ///         cannot see the rows, so the migration that passed against every empty test table
+    ///         failed at startup against the first populated one.
+    ///     </para>
+    ///     <para>
+    ///         The rebuild is the one way to add such a column that keeps its default. It creates the
+    ///         new table with the column and its <c>DEFAULT</c> in the definition, and the
+    ///         <c>INSERT ... SELECT</c> that copies the rows leaves the column out, so SQLite evaluates
+    ///         the default for each existing row exactly as it will for every later insert. Adding
+    ///         the column without the default and back-filling it with an <c>UPDATE</c> would fill
+    ///         the existing rows but leave new ones without a default, and SQLite has no
+    ///         <c>ALTER COLUMN ... SET DEFAULT</c> to put it back. The table is rebuilt whether or
+    ///         not it has rows, since the delta cannot tell; on an empty table that costs nothing.
+    ///     </para>
+    /// </remarks>
+    private IEnumerable<TableColumn> addedColumnsWithNonConstantDefaults()
+    {
+        var renamedMissing = new HashSet<string>(
+            _renamedColumns.Select(r => r.Expected.Name), StringComparer.OrdinalIgnoreCase);
+
+        return Columns.Missing.Where(c => !renamedMissing.Contains(c.Name) && c.HasNonConstantDefault());
+    }
+
+    private bool otherChangesRequireRecreation()
     {
         // SQLite requires table recreation for:
         // 1. Any column type changes
