@@ -144,6 +144,8 @@ Weasel detects differences between expected and actual schema states. When a cha
 
 Supported incremental changes include `ADD COLUMN`, `DROP COLUMN` (3.35+), and `RENAME COLUMN` (3.25+).
 
+An `ADD COLUMN` is incremental only when the column's default is a constant: a number, string or blob literal, `NULL`, `TRUE` or `FALSE`. SQLite refuses `ADD COLUMN` with any other default, such as `CURRENT_TIMESTAMP` or `(datetime('now'))`, once the table has rows, so Weasel adds such a column by recreating the table. The copy leaves the new column out, so every existing row gets the default evaluated for it, and the default stays on the column for later inserts.
+
 ### What a recreation keeps that the model does not declare
 
 The new table is built from the model, so a recreation leaves out whatever the model does not declare, just as the incremental path would drop it. The table's triggers are always put back, and so are:
