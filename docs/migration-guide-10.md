@@ -11,7 +11,7 @@ migration does on SQL Server and on partitioned PostgreSQL tables.
 | Theme | Effort |
 | --- | --- |
 | `net9.0` dropped; targets are `net10.0` and `net11.0` | Move your application to `net10.0` or later |
-| `JasperFx` / `JasperFx.Events` 3.x, 3.15.0 or later | Pin bump (move the rest of the Critter Stack with it) |
+| `JasperFx` / `JasperFx.Events` 3.x, 3.20.1 or later (Weasel 10.0.0 asked for 3.15.0) | Pin bump (move the rest of the Critter Stack with it) |
 | `Npgsql` 11 on both frameworks, `Microsoft.Data.SqlClient` 7, `Oracle.ManagedDataAccess.Core` 23.26, `MySqlConnector` 3.0 | Pin bump; read the driver release notes |
 | `Weasel.EntityFrameworkCore` uses EF Core 10 on `net10.0` and EF Core 11 on `net11.0` | Pin bump. Oracle's EF provider has no EF Core 11 release yet |
 | `AdvisoryLock` takes its PostgreSQL advisory locks itself; `Patched.DistributedLock.Postgres` is gone ([weasel#908](https://github.com/JasperFx/weasel/issues/908)) | None; same API and behaviour |
@@ -56,7 +56,7 @@ below what Weasel, Npgsql and JasperFx ask for, or restore fails with `NU1605` (
 
 | Package | 9.x | 10.0 |
 | --- | --- | --- |
-| `JasperFx`, `JasperFx.Events`, `JasperFx.SourceGenerator` | `2.x` | `3.15.0` or later |
+| `JasperFx`, `JasperFx.Events`, `JasperFx.SourceGenerator` | `2.x` | `3.20.1` or later (`3.15.0` for Weasel 10.0.0) |
 | `Npgsql` | `9.0.x` | `11.0.x` |
 | `Npgsql.NetTopologySuite` | `9.0.x` | `11.0.x` |
 | `Microsoft.Data.SqlClient` | `6.1.x` | `7.1.x` |
@@ -551,7 +551,7 @@ synchronous connection, so a store's synchronous lookup no longer blocks a threa
 
 | Weasel | JasperFx | JasperFx.Events | Marten | Polecat | Fisher | Wolverine |
 | --- | --- | --- | --- | --- | --- | --- |
-| 10.0 | 3.x (3.15.0 or later) | 3.x (3.15.0 or later) | 10.0 | 6.0 | 2.0 | 7.0 |
+| 10.0 | 3.x (3.20.1 or later) | 3.x (3.20.1 or later) | 10.0 | 6.0 | 2.0 | 7.0 |
 
 Mixing majors across products is unsupported in this wave.
 
