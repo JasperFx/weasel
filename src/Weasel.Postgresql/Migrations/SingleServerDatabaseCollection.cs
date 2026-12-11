@@ -132,7 +132,8 @@ public abstract class SingleServerDatabaseCollection<T> where T : PostgresqlData
     ///     hold across their awaits, so this never waits on asynchronous work. The two paths can create
     ///     the same database at once; the loser's <c>CREATE DATABASE</c> error is ignored, and both get the
     ///     one cached database. Like the asynchronous path, it gives up with a
-    ///     <see cref="TimeoutException" /> after five seconds waiting for another synchronous caller.
+    ///     <see cref="MigrationLockTimeoutException" /> (a <see cref="TimeoutException" />) after five
+    ///     seconds waiting for another synchronous caller.
     ///     </para>
     ///     <para>
     ///     It does not call an override of <see cref="FindOrCreateDatabase" />; a subclass that overrides
@@ -152,9 +153,12 @@ public abstract class SingleServerDatabaseCollection<T> where T : PostgresqlData
 
         if (!_syncLock.TryEnter(LockTimeout))
         {
-            throw new TimeoutException(
+            var description = $"creating the database '{databaseName}'";
+            throw new MigrationLockTimeoutException(
                 $"Timed out after {LockTimeout.TotalSeconds:0.##}s waiting for another thread in this process to finish "
-                + $"creating the database '{databaseName}'.");
+                + $"{description}.",
+                LockTimeout,
+                description);
         }
 
         try

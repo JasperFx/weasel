@@ -26,6 +26,8 @@ What it is allowed to do is governed by the [`AutoCreate` policy](/core/schema-m
 | `CreateOnly` | Create what is missing, never alter what exists |
 | `None` | Do nothing. A missing table surfaces as the database's own error |
 
+Lazy checks against one database take an in-process lock, so only one thread at a time applies a feature's schema. A thread that waits more than five seconds for another thread's migration to finish -- usually because that thread is stuck on a slow or paused database -- gives up with a `MigrationLockTimeoutException` from `Weasel.Core.Migrations`. It derives from `TimeoutException`, so existing handlers still catch it, and since Weasel 10.0.2 it is a type of its own, so a retry policy can treat it as the transient failure it usually is. Applying migrations at startup (approach 2 or 3 below) takes the lazy check, and the lock, out of the request path altogether.
+
 ::: warning `None` is not a validation mode
 With `AutoCreate.None`, the lazy check simply returns, so a table that is missing or stale shows up later as the provider's error (`42P01 relation does not exist` on PostgreSQL, `Invalid object name` on SQL Server, `no such table` on SQLite) rather than as a message about configuration drift. Validation is a separate, explicit step: `db-assert` or `AssertDatabaseMatchesConfigurationAsync()`. See [the warning on the AutoCreate policy](/core/schema-migrations#autocreate-policy).
 :::

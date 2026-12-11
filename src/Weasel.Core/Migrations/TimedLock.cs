@@ -18,9 +18,11 @@ internal class TimedLock
     ///     lock is in-process, so no database, no session and no statement is involved.
     /// </param>
     /// <param name="ct"></param>
-    /// <exception cref="TimeoutException">
+    /// <exception cref="MigrationLockTimeoutException">
     ///     The lock was not attained in time. This used to be thrown with no message at all
-    ///     (weasel#602), which is a hard thing to act on at three in the morning.
+    ///     (weasel#602), which is a hard thing to act on at three in the morning, and then as a bare
+    ///     <see cref="TimeoutException" /> a caller could only tell apart by its message (weasel#934).
+    ///     It still derives from <see cref="TimeoutException" />.
     /// </exception>
     public async Task<LockReleaser> Lock(TimeSpan timeout, string? description = null,
         CancellationToken ct = default)
@@ -32,10 +34,12 @@ internal class TimedLock
 
         var what = description.IsEmpty() ? "applying the schema" : description!;
 
-        throw new TimeoutException(
+        throw new MigrationLockTimeoutException(
             $"Timed out after {timeout.TotalSeconds:0.##}s waiting for another thread in this process to finish "
             + $"{what}. Apply migrations eagerly at startup (ApplyAllConfiguredChangesToDatabaseAsync or "
-            + "db-apply) so runtime storage checks find them already applied.");
+            + "db-apply) so runtime storage checks find them already applied.",
+            timeout,
+            description.IsEmpty() ? null : description);
     }
 
     public readonly struct LockReleaser: IDisposable
