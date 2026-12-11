@@ -21,7 +21,8 @@ public class timed_lock_timeout_message
 
         using var _ = await theLock.Lock(1.Seconds(), "applying the schema for Documents");
 
-        var ex = await Should.ThrowAsync<TimeoutException>(
+        // A MigrationLockTimeoutException since weasel#934, which is still a TimeoutException.
+        var ex = await Should.ThrowAsync<MigrationLockTimeoutException>(
             () => theLock.Lock(50.Milliseconds(), "applying the schema for Documents"));
 
         ex.Message.ShouldContain("Timed out after 0.05s");
@@ -41,7 +42,7 @@ public class timed_lock_timeout_message
 
         using var _ = await theLock.Lock(1.Seconds());
 
-        (await Should.ThrowAsync<TimeoutException>(() => theLock.Lock(50.Milliseconds())))
+        (await Should.ThrowAsync<MigrationLockTimeoutException>(() => theLock.Lock(50.Milliseconds())))
             .Message.ShouldContain("finish applying the schema.");
     }
 }

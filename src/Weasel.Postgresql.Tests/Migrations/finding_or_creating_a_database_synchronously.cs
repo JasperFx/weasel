@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using Npgsql;
 using Shouldly;
+using Weasel.Core.Migrations;
 using Weasel.Postgresql.Connections;
 using Weasel.Postgresql.Migrations;
 using Xunit;
@@ -114,6 +115,54 @@ public class finding_or_creating_a_database_synchronously: IAsyncLifetime
         finally
         {
             releaser.Dispose();
+        }
+    }
+
+    /// <summary>
+    ///     weasel#934: waiting out another synchronous caller throws the same dedicated, still
+    ///     <see cref="TimeoutException" />-derived type as the asynchronous path, so a caller can retry
+    ///     it without matching on the message. It gives up before opening a connection.
+    /// </summary>
+    [Fact]
+    public async Task a_synchronous_caller_that_waits_out_another_throws_a_migration_lock_timeout()
+    {
+        var databases = new Databases();
+        var name = NewDatabaseName();
+
+        // Hold the synchronous path's lock on a thread of its own, as a stalled synchronous caller
+        // would. System.Threading.Lock is reentrant, so holding it on the test's own thread would let
+        // the call straight through.
+        var syncLock = (Lock)typeof(SingleServerDatabaseCollection<TestDatabaseWithTables>)
+            .GetField("_syncLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(databases)!;
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            syncLock.Enter();
+            held.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            syncLock.Exit();
+        }) { IsBackground = true };
+        holder.Start();
+        held.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+
+        try
+        {
+            var ex = await Should.ThrowAsync<MigrationLockTimeoutException>(
+                Task.Run(() => databases.FindOrCreateDatabaseSynchronously(name)).WaitAsync(TimeSpan.FromSeconds(20)));
+
+            ex.ShouldBeAssignableTo<TimeoutException>();
+            ex.Timeout.ShouldBe(TimeSpan.FromSeconds(5));
+            ex.Description.ShouldBe($"creating the database '{name}'");
+            ex.Message.ShouldBe(
+                $"Timed out after 5s waiting for another thread in this process to finish creating the database '{name}'.");
+
+            (await ExistsOnServer(name)).ShouldBeFalse();
+        }
+        finally
+        {
+            release.Set();
+            holder.Join(TimeSpan.FromSeconds(10));
         }
     }
 
