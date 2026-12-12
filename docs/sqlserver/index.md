@@ -58,6 +58,28 @@ await migrator.EnsureDatabaseExistsAsync(conn);
 <sup><a href='https://github.com/JasperFx/weasel/blob/master/src/DocSamples/SqlServerSamples.cs#L34-L37' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_ss_ensure_database_exists' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
+`EnsureDatabaseExistsAsync` reads only the connection string of the connection you pass it. It opens
+connections of its own, to `master` and then to the new database, so credentials that live on the
+connection rather than in the string (`AccessTokenCallback`, `AccessToken` or `Credential`) do not
+reach them. Supply those through `SqlServerMigrator.ConfigureConnection`, which the migrator applies to
+every connection it creates from a connection string, before opening it:
+
+<!-- snippet: sample_ss_ensure_database_exists_with_token_credentials -->
+<a id='snippet-sample_ss_ensure_database_exists_with_token_credentials'></a>
+```cs
+var migrator = new SqlServerMigrator
+{
+    // Applied to every connection the migrator opens from a connection string,
+    // before it is opened
+    ConfigureConnection = conn => conn.AccessTokenCallback = acquireToken
+};
+
+await using var conn = new SqlConnection(connectionString);
+await migrator.EnsureDatabaseExistsAsync(conn);
+```
+<sup><a href='https://github.com/JasperFx/weasel/blob/master/src/DocSamples/SqlServerSamples.cs#L441-L449' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_ss_ensure_database_exists_with_token_credentials' title='Start of snippet'>anchor</a></sup>
+<!-- endSnippet -->
+
 ## Schema Management
 
 SQL Server schemas are created automatically when needed during migration. You can also generate schema DDL directly:

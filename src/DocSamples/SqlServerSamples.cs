@@ -429,4 +429,24 @@ END;
         // delta.Difference: None, Create, or Update
         #endregion
     }
+
+    // weasel#936: credentials that live on the connection, not in the connection string
+
+    public async Task ss_ensure_database_exists_with_token_credentials(
+        Func<SqlAuthenticationParameters, CancellationToken, Task<SqlAuthenticationToken>> acquireToken)
+    {
+        var connectionString = "Server=myserver.database.windows.net;Database=mydb;Encrypt=true;";
+
+        #region sample_ss_ensure_database_exists_with_token_credentials
+        var migrator = new SqlServerMigrator
+        {
+            // Applied to every connection the migrator opens from a connection string,
+            // before it is opened
+            ConfigureConnection = conn => conn.AccessTokenCallback = acquireToken
+        };
+
+        await using var conn = new SqlConnection(connectionString);
+        await migrator.EnsureDatabaseExistsAsync(conn);
+        #endregion
+    }
 }

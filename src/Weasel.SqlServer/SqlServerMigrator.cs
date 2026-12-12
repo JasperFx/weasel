@@ -388,6 +388,30 @@ IF NOT EXISTS ( SELECT  *
     public TimeSpan DatabaseAvailabilityPollingInterval { get; set; } = 1.Seconds();
 
     /// <summary>
+    ///     Optional callback applied to every <see cref="SqlConnection" /> this migrator creates from a
+    ///     connection string, before that connection is opened. Today that is the connections
+    ///     <see cref="EnsureDatabaseExistsAsync" /> opens: the admin connection to <c>master</c>, the
+    ///     re-check after a failed <c>CREATE DATABASE</c>, and every attempt while waiting for the new
+    ///     database to accept logins.
+    /// </summary>
+    /// <remarks>
+    ///     Use it for credentials that live on the connection rather than in the connection string, which
+    ///     a connection rebuilt from the string would otherwise lose: <see cref="SqlConnection.AccessTokenCallback" />
+    ///     (for example from an Azure <c>TokenCredential</c> for a specific identity),
+    ///     <see cref="SqlConnection.AccessToken" /> or <see cref="SqlConnection.Credential" /> (weasel#936,
+    ///     wolverine#6397). The connection passed to <see cref="EnsureDatabaseExistsAsync" /> is only read
+    ///     for its connection string, so its own credentials are not copied; supply them here.
+    /// </remarks>
+    public Action<SqlConnection>? ConfigureConnection { get; set; }
+
+    private SqlConnection createConnection(string connectionString)
+    {
+        var conn = new SqlConnection(connectionString);
+        ConfigureConnection?.Invoke(conn);
+        return conn;
+    }
+
+    /// <summary>
     ///     Creates the database named by the connection's <c>Initial Catalog</c> if it does not already
     ///     exist, then blocks until that database accepts a connection.
     /// </summary>
@@ -400,6 +424,11 @@ IF NOT EXISTS ( SELECT  *
     ///     instead of getting the tidy "already exists". Waiting for the database to accept a connection is
     ///     done unconditionally rather than only after we create it, because a concurrent creator leaves
     ///     the same window open for us.
+    ///     <para>
+    ///     Only the connection's <c>ConnectionString</c> is used. Credentials set on the connection itself
+    ///     (an access token, an <c>AccessTokenCallback</c> or a <c>Credential</c>) have to be supplied
+    ///     through <see cref="ConfigureConnection" />.
+    ///     </para>
     /// </remarks>
     /// <exception cref="ArgumentException">The connection string does not name a database.</exception>
     /// <exception cref="TimeoutException">
@@ -420,7 +449,7 @@ IF NOT EXISTS ( SELECT  *
         builder.InitialCatalog = "master";
         var adminConnectionString = builder.ConnectionString;
 
-        await using (var adminConn = new SqlConnection(adminConnectionString))
+        await using (var adminConn = createConnection(adminConnectionString))
         {
             await adminConn.OpenAsync(ct).ConfigureAwait(false);
 
@@ -488,12 +517,12 @@ IF NOT EXISTS ( SELECT  *
     ///     racer gets is raised with <c>breakConnection</c> set, so the connection that issued the
     ///     statement is already dead by the time we want to ask this question on it.
     /// </summary>
-    private static async Task<bool> databaseExistsOnNewConnectionAsync(string adminConnectionString,
+    private async Task<bool> databaseExistsOnNewConnectionAsync(string adminConnectionString,
         string databaseName, CancellationToken ct)
     {
         try
         {
-            await using var conn = new SqlConnection(adminConnectionString);
+            await using var conn = createConnection(adminConnectionString);
             await conn.OpenAsync(ct).ConfigureAwait(false);
 
             return await databaseExistsAsync(conn, databaseName, ct).ConfigureAwait(false);
@@ -520,7 +549,7 @@ IF NOT EXISTS ( SELECT  *
 
             try
             {
-                await using var conn = new SqlConnection(connectionString);
+                await using var conn = createConnection(connectionString);
                 await conn.OpenAsync(ct).ConfigureAwait(false);
                 return;
             }
