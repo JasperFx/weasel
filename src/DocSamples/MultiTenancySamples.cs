@@ -37,7 +37,13 @@ public class MultiTenancySamples
     #region sample_IDatabase_TenantIds
     public interface IDatabase_TenantIds_Sample
     {
-        List<string> TenantIds { get; }
+        // An immutable snapshot, safe to read while tenants are added or removed
+        IReadOnlyList<string> TenantIdsSnapshot { get; }
+
+        // Thread safe writes
+        bool AddTenantId(string tenantId);
+        bool RemoveTenantId(string tenantId, StringComparison comparison = StringComparison.Ordinal);
+
         // ... other members
     }
     #endregion

@@ -95,10 +95,169 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
 
     public string Identifier { get; protected set; }
 
+    // weasel#941: the tenant ids. _tenantIds is the published snapshot, an array that is never
+    // mutated once published, so a reader -- Describe() above all -- reads it without a lock and can
+    // never see it torn. _legacyTenantIds is the List<string> the obsolete TenantIds property has
+    // always handed out; it is kept as a mirror of the snapshot, and it is also the lock every write
+    // takes, because it is the object Marten already locks (`lock (database.TenantIds)`) around its
+    // own writes, so the two serialize.
+    private readonly List<string> _legacyTenantIds = new();
+    private string[] _tenantIds = [];
+
+    // Set the first time the obsolete TenantIds list is handed out. Until then nothing outside this
+    // class can write the list, so the snapshot is the whole truth and reads are lock-free. After
+    // it, a caller may have written the list directly, so a read folds the list back in first.
+    private volatile bool _legacyTenantIdsExposed;
+
     /// <summary>
     /// In the case of multi-tenancy, this would hold one or more tenant ids
     /// </summary>
-    public List<string> TenantIds { get; } = new();
+    /// <remarks>
+    /// <para>
+    /// <b>Obsolete (weasel#941).</b> A plain <see cref="List{T}" /> written at runtime and read by
+    /// <see cref="Describe" /> is not thread safe: a write racing a read can throw "Collection was
+    /// modified" or an <see cref="ArgumentException" />, or hand back a null, stale or duplicate id
+    /// (marten#6291). Write through <see cref="AddTenantId" /> / <see cref="RemoveTenantId" /> and
+    /// read <see cref="TenantIdsSnapshot" /> instead.
+    /// </para>
+    /// <para>
+    /// It keeps working until the next major version. It is the same list instance for the life of
+    /// the database, it reflects every <see cref="AddTenantId" /> and <see cref="RemoveTenantId" />,
+    /// and anything written to it directly is folded into <see cref="TenantIdsSnapshot" /> on the next
+    /// read. A caller still writing it should do so inside <c>lock (database.TenantIds)</c>, the lock
+    /// the new methods take as well: an unlocked write to a <see cref="List{T}" /> can still corrupt
+    /// it, which no shim can prevent.
+    /// </para>
+    /// </remarks>
+    [Obsolete("Not thread safe (weasel#941). Use AddTenantId / RemoveTenantId to write and TenantIdsSnapshot to read. This will be removed in the next major version.")]
+    public List<string> TenantIds
+    {
+        get
+        {
+            _legacyTenantIdsExposed = true;
+            return _legacyTenantIds;
+        }
+    }
+
+    /// <summary>
+    /// The tenant ids assigned to this database, as an immutable snapshot: safe to read and enumerate
+    /// while another thread adds or removes tenants (weasel#941). Distinct, in the order they were
+    /// added.
+    /// </summary>
+    public IReadOnlyList<string> TenantIdsSnapshot
+    {
+        get
+        {
+            if (!_legacyTenantIdsExposed)
+            {
+                return Volatile.Read(ref _tenantIds);
+            }
+
+            lock (_legacyTenantIds)
+            {
+                return reconcileTenantIdsLocked();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Assign a tenant to this database. Thread safe; returns false, changing nothing, when the tenant
+    /// is already assigned (compared ordinally).
+    /// </summary>
+    public bool AddTenantId(string tenantId)
+    {
+        ArgumentNullException.ThrowIfNull(tenantId);
+
+        lock (_legacyTenantIds)
+        {
+            var current = reconcileTenantIdsLocked();
+            if (Array.IndexOf(current, tenantId) >= 0)
+            {
+                return false;
+            }
+
+            _legacyTenantIds.Add(tenantId);
+            Volatile.Write(ref _tenantIds, [..current, tenantId]);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Unassign a tenant from this database. Thread safe; returns whether it was assigned.
+    /// </summary>
+    /// <param name="tenantId">The tenant id to remove.</param>
+    /// <param name="comparison">How tenant ids are compared. Ordinal by default.</param>
+    public bool RemoveTenantId(string tenantId, StringComparison comparison = StringComparison.Ordinal)
+    {
+        ArgumentNullException.ThrowIfNull(tenantId);
+
+        lock (_legacyTenantIds)
+        {
+            var current = reconcileTenantIdsLocked();
+            if (!current.Any(x => string.Equals(x, tenantId, comparison)))
+            {
+                return false;
+            }
+
+            _legacyTenantIds.RemoveAll(x => string.Equals(x, tenantId, comparison));
+            Volatile.Write(ref _tenantIds, current.Where(x => !string.Equals(x, tenantId, comparison)).ToArray());
+            return true;
+        }
+    }
+
+    // Called under the lock. Once the legacy list has been handed out it is the source of truth --
+    // somebody may have written it directly -- so the snapshot is rebuilt from it whenever the two
+    // disagree. Every write through AddTenantId / RemoveTenantId updates both, under this lock, so
+    // they only disagree after a direct write to the list.
+    private string[] reconcileTenantIdsLocked()
+    {
+        var current = _tenantIds;
+        if (!_legacyTenantIdsExposed)
+        {
+            return current;
+        }
+
+        var fromList = copyLegacyTenantIds(current);
+        if (fromList.AsSpan().SequenceEqual(current))
+        {
+            return current;
+        }
+
+        Volatile.Write(ref _tenantIds, fromList);
+        return fromList;
+    }
+
+    // A caller of the obsolete list may write it without taking the lock, so the copy cannot trust it
+    // to hold still: index rather than enumerate (no "Collection was modified"), skip the null a torn
+    // Add can leave behind, and retry a copy torn badly enough to throw. If it never settles, keep
+    // the last snapshot rather than fail a Describe() over it.
+    private string[] copyLegacyTenantIds(string[] fallback)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var copy = new List<string>(_legacyTenantIds.Count);
+                for (var i = 0; i < _legacyTenantIds.Count; i++)
+                {
+                    var tenantId = _legacyTenantIds[i];
+                    if (tenantId is not null && seen.Add(tenantId))
+                    {
+                        copy.Add(tenantId);
+                    }
+                }
+
+                return copy.ToArray();
+            }
+            catch (Exception e) when (e is ArgumentOutOfRangeException or IndexOutOfRangeException)
+            {
+                // Torn by an unlocked writer; go again.
+            }
+        }
+
+        return fallback;
+    }
 
 
     /// <summary>

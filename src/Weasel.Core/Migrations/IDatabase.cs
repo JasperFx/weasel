@@ -30,7 +30,67 @@ public interface IDatabase
     /// <summary>
     /// In the case of multi-tenancy, this would hold one or more tenant ids
     /// </summary>
+    /// <remarks>
+    /// Obsolete (weasel#941): a plain list written at runtime is not thread safe. Use
+    /// <see cref="AddTenantId" />, <see cref="RemoveTenantId" /> and <see cref="TenantIdsSnapshot" />.
+    /// </remarks>
+    [Obsolete("Not thread safe (weasel#941). Use AddTenantId / RemoveTenantId to write and TenantIdsSnapshot to read. This will be removed in the next major version.")]
     List<string> TenantIds { get; }
+
+    /// <summary>
+    /// The tenant ids assigned to this database, as a snapshot that is safe to enumerate while tenants
+    /// are added or removed (weasel#941).
+    /// </summary>
+    /// <remarks>
+    /// Defaulted so that an implementation outside Weasel keeps compiling. The default copies
+    /// <see cref="TenantIds" /> under <c>lock (TenantIds)</c>; <c>DatabaseBase</c> overrides all three
+    /// members with an immutable snapshot that is read without a lock.
+    /// </remarks>
+    IReadOnlyList<string> TenantIdsSnapshot
+    {
+        get
+        {
+            var tenantIds = TenantIds;
+            lock (tenantIds)
+            {
+                return tenantIds.Where(x => x is not null).Distinct(StringComparer.Ordinal).ToArray();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Assign a tenant to this database, thread safely. Returns false when it is already assigned.
+    /// </summary>
+    bool AddTenantId(string tenantId)
+    {
+        ArgumentNullException.ThrowIfNull(tenantId);
+
+        var tenantIds = TenantIds;
+        lock (tenantIds)
+        {
+            if (tenantIds.Contains(tenantId))
+            {
+                return false;
+            }
+
+            tenantIds.Add(tenantId);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Unassign a tenant from this database, thread safely. Returns whether it was assigned.
+    /// </summary>
+    bool RemoveTenantId(string tenantId, StringComparison comparison = StringComparison.Ordinal)
+    {
+        ArgumentNullException.ThrowIfNull(tenantId);
+
+        var tenantIds = TenantIds;
+        lock (tenantIds)
+        {
+            return tenantIds.RemoveAll(x => string.Equals(x, tenantId, comparison)) > 0;
+        }
+    }
 
     /// <summary>
     ///     Create all known features in order. Dependency relationships are assumed

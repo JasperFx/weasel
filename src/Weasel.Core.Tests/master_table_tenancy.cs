@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,6 +10,7 @@ using JasperFx.MultiTenancy;
 using Microsoft.Data.Sqlite;
 using NSubstitute;
 using Shouldly;
+using Weasel.Core.Migrations;
 using Weasel.Core.MultiTenancy;
 using Weasel.Sqlite;
 using Xunit;
@@ -1203,20 +1205,211 @@ public class master_table_tenancy: IAsyncDisposable
         }
     }
 
+    // ------------------------------------------------------------------------------------------
+    // weasel#942
+    // ------------------------------------------------------------------------------------------
+
+    public enum ColdResolve
+    {
+        ResolveTenantAsync,
+        TryFindDatabaseAsync,
+        TryResolveTenant
+    }
+
+    public enum Removal
+    {
+        Delete,
+        Disable
+    }
+
+    private static async Task<TestTenancy> provisionedTenancyWithBlue(Func<TestTenancy> tenancyFor)
+    {
+        await tenancyFor().AddDatabaseRecordAsync("blue", "Data Source=blue.db");
+
+        // Provisions the control table without caching anything, so the next call is a cold resolve
+        // whose only control-plane call is its read of blue's row.
+        var tenancy = tenancyFor();
+        await tenancy.AllDisabledAsync();
+        return tenancy;
+    }
+
+    private static async Task<(MasterTenantStatus Status, TestDatabase? Database)> resolveAsync(
+        TestTenancy tenancy, ColdResolve entryPoint, string tenantId)
+    {
+        switch (entryPoint)
+        {
+            case ColdResolve.ResolveTenantAsync:
+                var resolution = await tenancy.ResolveTenantAsync(tenantId);
+                return (resolution.Status, resolution.Database);
+
+            case ColdResolve.TryFindDatabaseAsync:
+                var database = await tenancy.TryFindDatabaseAsync(tenantId);
+                return (database is null ? MasterTenantStatus.Unknown : MasterTenantStatus.Enabled, database);
+
+            default:
+                tenancy.TryResolveTenant(tenantId, out var synchronous).ShouldBeTrue();
+                return (synchronous.Status, synchronous.Database);
+        }
+    }
+
+    [Theory]
+    [InlineData(ColdResolve.ResolveTenantAsync, Removal.Delete)]
+    [InlineData(ColdResolve.ResolveTenantAsync, Removal.Disable)]
+    [InlineData(ColdResolve.TryFindDatabaseAsync, Removal.Delete)]
+    [InlineData(ColdResolve.TryFindDatabaseAsync, Removal.Disable)]
+    [InlineData(ColdResolve.TryResolveTenant, Removal.Delete)]
+    [InlineData(ColdResolve.TryResolveTenant, Removal.Disable)]
+    public async Task a_tenant_removed_while_a_cold_resolve_reads_its_row_is_not_cached_again(
+        ColdResolve entryPoint, Removal removal)
+    {
+        var tenancy = await provisionedTenancyWithBlue(() => TenancyFor());
+
+        // The resolve has read blue's row as enabled; before it caches what it read, blue is removed
+        // on this instance -- the eviction runs and finds nothing cached yet.
+        Task remove() => removal == Removal.Delete
+            ? tenancy.DeleteDatabaseRecordAsync("blue")
+            : tenancy.DisableTenantAsync("blue");
+
+        if (entryPoint == ColdResolve.TryResolveTenant)
+        {
+            tenancy.AfterNextSynchronousExecute = () => remove().GetAwaiter().GetResult();
+        }
+        else
+        {
+            tenancy.AfterNextExecute = remove;
+        }
+
+        var (status, database) = await resolveAsync(tenancy, entryPoint, "blue");
+
+        // It used to cache blue after the eviction, so blue went on resolving until the next refresh.
+        tenancy.FindCachedDatabase("blue").ShouldBeNull();
+        tenancy.AllTenantIds().ShouldBeEmpty();
+        database.ShouldBeNull();
+
+        var expected = removal == Removal.Disable && entryPoint != ColdResolve.TryFindDatabaseAsync
+            ? MasterTenantStatus.Disabled
+            : MasterTenantStatus.Unknown;
+        status.ShouldBe(expected);
+
+        // Whatever the resolve built on the strength of the stale read was disposed, not leaked.
+        tenancy.Built.ShouldAllBe(x => x.DisposeCount == 1);
+
+        (await tenancy.ResolveTenantAsync("blue")).Status
+            .ShouldBe(removal == Removal.Disable ? MasterTenantStatus.Disabled : MasterTenantStatus.Unknown);
+    }
+
+    [Theory]
+    [InlineData(ColdResolve.ResolveTenantAsync)]
+    [InlineData(ColdResolve.TryFindDatabaseAsync)]
+    [InlineData(ColdResolve.TryResolveTenant)]
+    public async Task concurrent_cold_resolves_keep_one_database_and_dispose_the_rest(ColdResolve entryPoint)
+    {
+        const int callers = 4;
+
+        var tenancy = await provisionedTenancyWithBlue(() => TenancyFor());
+
+        // Every caller is held inside BuildDatabase until all of them are, so every one of them has
+        // missed the cache and built a database before any of them can publish one.
+        using var building = new Barrier(callers);
+        tenancy.OnBuildDatabase = _ => building.SignalAndWait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+
+        using var start = new Barrier(callers);
+        var results = new TestDatabase?[callers];
+        var errors = new ConcurrentQueue<Exception>();
+
+        var threads = Enumerable.Range(0, callers).Select(i => new Thread(() =>
+        {
+            try
+            {
+                start.SignalAndWait();
+                results[i] = resolveAsync(tenancy, entryPoint, "blue").GetAwaiter().GetResult().Database;
+            }
+            catch (Exception e)
+            {
+                errors.Enqueue(e);
+            }
+        })).ToList();
+
+        foreach (var thread in threads) thread.Start();
+        foreach (var thread in threads) thread.Join();
+
+        errors.ShouldBeEmpty();
+        tenancy.Built.Count.ShouldBe(callers);
+
+        var cached = tenancy.FindCachedDatabase("blue").ShouldNotBeNull();
+        results.ShouldAllBe(x => ReferenceEquals(x, cached));
+        cached.DisposeCount.ShouldBe(0);
+
+        // A GetOrAdd value factory ran once per caller and nothing disposed the three databases built
+        // for the callers that lost.
+        tenancy.Built.Where(x => !ReferenceEquals(x, cached)).ShouldAllBe(x => x.DisposeCount == 1);
+    }
+
+    [Fact]
+    public async Task the_control_table_ddl_reaches_the_migration_logger()
+    {
+        var output = new StringWriter();
+        var tenancy = TenancyFor();
+        tenancy.MigrationLogger = new DefaultMigrationLogger(output);
+
+        await tenancy.BuildDatabasesAsync();
+
+        output.ToString().ShouldContain("create table if not exists \"tenants\"");
+        (await ControlTableExistsAsync()).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task a_control_table_failure_the_logger_swallowed_is_not_remembered_as_provisioned()
+    {
+        var logger = new SwallowingLogger();
+        var tenancy = TenancyFor();
+        tenancy.MigrationLogger = logger;
+        tenancy.BreakControlTableDdl = true;
+
+        // The DDL fails and the logger swallows it, so the read that follows finds no table.
+        await Should.ThrowAsync<SqliteException>(() => tenancy.BuildDatabasesAsync());
+        logger.Failures.Count.ShouldBe(1);
+        logger.Failures[0].ShouldContain("create tabel");
+
+        // Not remembered as done: the next call provisions it.
+        tenancy.BreakControlTableDdl = false;
+        await tenancy.BuildDatabasesAsync();
+
+        tenancy.ProvisioningAttempts.ShouldBe(2);
+        (await ControlTableExistsAsync()).ShouldBeTrue();
+    }
+
+    private sealed class SwallowingLogger: IMigrationLogger
+    {
+        public List<string> Changes { get; } = [];
+        public List<string> Failures { get; } = [];
+
+        public void SchemaChange(string sql) => Changes.Add(sql);
+
+        public void OnFailure(System.Data.Common.DbCommand command, Exception ex) => Failures.Add(command.CommandText);
+    }
+
     #region test doubles
 
     /// <summary>Stands in for a store's own database type.</summary>
-    private sealed class TestDatabase(string tenantId, string connectionString): IAsyncDisposable
+    private sealed class TestDatabase(string tenantId, string connectionString): IAsyncDisposable, IDisposable
     {
+        private int _disposals;
+
         public string TenantId { get; } = tenantId;
         public string ConnectionString { get; } = connectionString;
-        public bool Disposed { get; private set; }
+        public bool Disposed => DisposeCount > 0;
+
+        /// <summary>How many times it was disposed, by either path; more than one is a double dispose.</summary>
+        public int DisposeCount => Volatile.Read(ref _disposals);
 
         public ValueTask DisposeAsync()
         {
-            Disposed = true;
+            Interlocked.Increment(ref _disposals);
             return default;
         }
+
+        public void Dispose() => Interlocked.Increment(ref _disposals);
     }
 
     /// <summary>SQLite control-table SQL. SQLite has no schemas, so the schema folds into the name.</summary>
@@ -1234,9 +1427,17 @@ public class master_table_tenancy: IAsyncDisposable
                 ? $"\"{tableName}\""
                 : $"\"{schemaName}_{tableName}\"";
 
+        /// <summary>Render DDL the database rejects.</summary>
+        public bool BreakControlTableDdl { get; set; }
+
         public string CreateControlTable(string schemaName, string tableName, string qualifiedTableName)
         {
             CreateControlTableCalls++;
+            if (BreakControlTableDdl)
+            {
+                return $"create tabel {qualifiedTableName} (tenant_id text)";
+            }
+
             return $"""
              create table if not exists {qualifiedTableName} (
                  tenant_id text not null primary key,
@@ -1311,7 +1512,31 @@ public class master_table_tenancy: IAsyncDisposable
                 throw new NotSupportedException("Synchronous command execution is not supported");
             }
 
-            return base.ExecuteSynchronously(operation);
+            var result = base.ExecuteSynchronously(operation);
+
+            var after = AfterNextSynchronousExecute;
+            if (after is not null)
+            {
+                AfterNextSynchronousExecute = null;
+                after();
+            }
+
+            return result;
+        }
+
+        /// <summary>Run once, after the next synchronous control-plane call has completed.</summary>
+        public Action? AfterNextSynchronousExecute { get; set; }
+
+        /// <summary>Called at the start of every BuildDatabase, on the building thread.</summary>
+        public Action<string>? OnBuildDatabase { get; set; }
+
+        /// <summary>Every database BuildDatabase has built, in order.</summary>
+        public ConcurrentQueue<TestDatabase> Built { get; } = new();
+
+        public bool BreakControlTableDdl
+        {
+            get => _dialect.BreakControlTableDdl;
+            set => _dialect.BreakControlTableDdl = value;
         }
         public int ProvisioningAttempts => _dialect.CreateControlTableCalls;
 
@@ -1383,8 +1608,14 @@ public class master_table_tenancy: IAsyncDisposable
 
         protected override SqliteDataSource BuildDataSource(string connectionString) => new(connectionString);
 
-        protected override TestDatabase BuildDatabase(string tenantId, string connectionString) =>
-            new(tenantId, connectionString);
+        protected override TestDatabase BuildDatabase(string tenantId, string connectionString)
+        {
+            OnBuildDatabase?.Invoke(tenantId);
+
+            var database = new TestDatabase(tenantId, connectionString);
+            Built.Enqueue(database);
+            return database;
+        }
 
         protected override string CorrectTenantId(string tenantId) =>
             LowerCaseTenantIds ? tenantId.ToLowerInvariant() : tenantId;

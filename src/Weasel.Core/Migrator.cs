@@ -1,5 +1,6 @@
 using System.Data.Common;
 using JasperFx;
+using ImTools;
 using JasperFx.Core;
 using Weasel.Core.Migrations;
 
@@ -19,11 +20,54 @@ public abstract class
     public static readonly string NON_ID_COLUMNS = "%NON_ID_COLUMNS%";
     public static readonly string METADATA_COLUMNS = "%METADATA_COLUMNS%";
 
-    public readonly LightweightCache<string, SqlTemplate> Templates = new(name => new SqlTemplate(name));
+    // weasel#942: the templates themselves, copy-on-write and published with a CAS, so two threads
+    // missing at once agree on one SqlTemplate per name and neither loses the other's entry.
+    private ImHashMap<string, SqlTemplate> _templates = ImHashMap<string, SqlTemplate>.Empty;
+
+    /// <summary>
+    ///     Extra DDL templates by name, read by <see cref="ReadTemplatesAsync" />. Prefer
+    ///     <see cref="TemplateFor" />.
+    /// </summary>
+    /// <remarks>
+    ///     Kept as a <see cref="LightweightCache{TKey,TValue}" /> field so code compiled against it keeps
+    ///     binding, but it is only a memo in front of <see cref="TemplateFor" /> now (weasel#942). Its own
+    ///     miss path publishes without a CAS (jasperfx#1415), so a concurrent miss can still drop an
+    ///     entry from <em>this</em> memo -- which no longer loses anything, because the next read asks
+    ///     <see cref="TemplateFor" /> again and gets the same <see cref="SqlTemplate" /> instance back.
+    ///     Assigning through its indexer bypasses <see cref="TemplateFor" />; mutate the instance it
+    ///     returns instead.
+    /// </remarks>
+    public readonly LightweightCache<string, SqlTemplate> Templates;
 
     protected Migrator(string defaultSchemaName)
     {
         DefaultSchemaName = defaultSchemaName;
+        Templates = new LightweightCache<string, SqlTemplate>(TemplateFor);
+    }
+
+    /// <summary>
+    ///     The template of this name, created empty on first use. Thread safe: every caller asking for
+    ///     the same name gets the same instance (weasel#942).
+    /// </summary>
+    public SqlTemplate TemplateFor(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        while (true)
+        {
+            var current = Volatile.Read(ref _templates);
+            if (current.TryFind(name, out var existing))
+            {
+                return existing;
+            }
+
+            var created = new SqlTemplate(name);
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _templates, current.AddOrUpdate(name, created), current),
+                    current))
+            {
+                return created;
+            }
+        }
     }
 
     public abstract IDatabaseWithTables CreateDatabase(DbConnection connection, string? identifier = null);
@@ -146,14 +190,14 @@ public abstract class
         foreach (var file in FileSystem.FindFiles(directory, FileSet.Shallow("*.function")))
         {
             var name = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
-            Templates[name].FunctionCreation = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
+            TemplateFor(name).FunctionCreation = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
         }
 
         foreach (var file in FileSystem.FindFiles(directory, FileSet.Shallow("*.table")))
         {
             var name = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
 
-            Templates[name].TableCreation = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
+            TemplateFor(name).TableCreation = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
         }
     }
 
