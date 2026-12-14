@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -28,7 +28,7 @@ public sealed class DocumentTenantIdBinder<TDoc>: IDocumentMetadataBinder<TDoc>
         ColumnName = columnName;
         if (tenantIdMember is not null)
         {
-            _setter = LambdaBuilder.Setter<TDoc, string?>(tenantIdMember);
+            _setter = MetadataMemberSetter.For<TDoc, string?>(tenantIdMember);
         }
     }
 

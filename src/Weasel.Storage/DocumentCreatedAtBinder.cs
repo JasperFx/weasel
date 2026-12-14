@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -48,7 +48,7 @@ public sealed class DocumentCreatedAtBinder<TDoc>: IDocumentMetadataBinder<TDoc>
         ValueSql = serverTimestampSql;
         if (createdAtMember is not null)
         {
-            _setter = LambdaBuilder.Setter<TDoc, DateTimeOffset>(createdAtMember);
+            _setter = MetadataMemberSetter.For<TDoc, DateTimeOffset>(createdAtMember);
         }
     }
 

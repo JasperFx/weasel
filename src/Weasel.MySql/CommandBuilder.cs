@@ -15,6 +15,20 @@ public class CommandBuilder: CommandBuilderBase<MySqlCommand, MySqlParameter, My
     }
 
     /// <summary>
+    ///     <see cref="Weasel.Core.ICommandBuilder.AddParameters(object)" />, implemented explicitly so that it
+    ///     carries the interface's <c>RequiresUnreferencedCode</c>.
+    /// </summary>
+    /// <remarks>
+    ///     The base class implements <c>AddParameters(object)</c> without implementing
+    ///     <see cref="Weasel.Core.ICommandBuilder" />, so the compiler would otherwise emit an unannotated stub
+    ///     on this class that forwards to it, and ILLink and ILC would report IL2026 against this class in a
+    ///     trimmed or Native AOT application (weasel#944). It forwards to the same base method.
+    /// </remarks>
+    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode(
+        "AddParameters(object) reflects on the parameters object's public properties via Type.GetProperties(). Use the IDictionary<string, T> overload when publishing AOT-trim-clean.")]
+    void Weasel.Core.ICommandBuilder.AddParameters(object parameters) => base.AddParameters(parameters);
+
+    /// <summary>
     /// It became so common, that it's turned out to be convenient to place
     /// this here
     /// </summary>
