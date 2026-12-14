@@ -19,9 +19,35 @@ public class PostgresqlProvider: DatabaseProvider<NpgsqlCommand, NpgsqlParameter
     {
     }
 
-    public List<Type> ContainmentOperatorTypes { get; } = new();
-    public List<Type> TimespanTypes { get; } = new();
-    public List<Type> TimespanZTypes { get; } = new();
+    // weasel#942: these live on the static Instance and AddTimespanTypes can run at any time, so they
+    // are copy-on-write. A write builds new lists under _timespanTypesLock and publishes them; a list
+    // once published is never added to again, so a reader enumerating one cannot see it change.
+    private readonly Lock _timespanTypesLock = new();
+    private List<Type> _containmentOperatorTypes = new();
+    private List<Type> _timespanTypes = new();
+    private List<Type> _timespanZTypes = new();
+
+    /// <summary>
+    ///     The CLR types registered as <c>timestamp</c> or <c>timestamptz</c>, with their nullable
+    ///     forms. A snapshot: treat it as read-only and register through <see cref="AddTimespanTypes" />.
+    /// </summary>
+    /// <remarks>
+    ///     Copy-on-write (weasel#942): each <see cref="AddTimespanTypes" /> publishes a new list rather
+    ///     than adding to this one. Still typed <see cref="List{T}" /> so compiled callers keep binding.
+    /// </remarks>
+    public List<Type> ContainmentOperatorTypes => Volatile.Read(ref _containmentOperatorTypes);
+
+    /// <summary>
+    ///     The CLR types registered as <c>timestamp</c>, with their nullable forms. A snapshot: treat it
+    ///     as read-only and register through <see cref="AddTimespanTypes" /> (weasel#942).
+    /// </summary>
+    public List<Type> TimespanTypes => Volatile.Read(ref _timespanTypes);
+
+    /// <summary>
+    ///     The CLR types registered as <c>timestamptz</c>, with their nullable forms. A snapshot: treat it
+    ///     as read-only and register through <see cref="AddTimespanTypes" /> (weasel#942).
+    /// </summary>
+    public List<Type> TimespanZTypes => Volatile.Read(ref _timespanZTypes);
 
     [Obsolete("This property no longer has any effect. Identifiers are now always quoted when they are keywords or contain uppercase characters. This property will be removed in a future version.")]
     public bool UseCaseSensitiveQualifiedNames { get; set; } = false;
@@ -427,13 +453,33 @@ public class PostgresqlProvider: DatabaseProvider<NpgsqlCommand, NpgsqlParameter
         Justification = "Calls GetNullableType which uses Type.MakeGenericType for closed Nullable<T> construction. Pre-registering both T and Nullable<T> via RegisterMapping avoids this path; documented in the AOT audit (weasel#263).")]
     public void AddTimespanTypes(NpgsqlDbType npgsqlDbType, params Type[] types)
     {
-        var timespanTypesList = npgsqlDbType == NpgsqlDbType.Timestamp ? TimespanTypes : TimespanZTypes;
-        var typesWithNullables = types.Union(types.Select(GetNullableType))
-            .Where(t => !timespanTypesList.Contains(t)).ToList();
+        var withNullables = types.Union(types.Select(GetNullableType)).ToList();
 
-        timespanTypesList.AddRange(typesWithNullables);
+        // weasel#942: copy, add, publish -- under a lock so two registrations cannot each copy the
+        // same list and drop the other's types.
+        lock (_timespanTypesLock)
+        {
+            var isTimestamp = npgsqlDbType == NpgsqlDbType.Timestamp;
+            var current = isTimestamp ? _timespanTypes : _timespanZTypes;
+            var added = withNullables.Where(t => !current.Contains(t)).ToList();
 
-        ContainmentOperatorTypes.AddRange(typesWithNullables);
+            var timespanTypes = new List<Type>(current);
+            timespanTypes.AddRange(added);
+
+            var containmentOperatorTypes = new List<Type>(_containmentOperatorTypes);
+            containmentOperatorTypes.AddRange(added);
+
+            if (isTimestamp)
+            {
+                Volatile.Write(ref _timespanTypes, timespanTypes);
+            }
+            else
+            {
+                Volatile.Write(ref _timespanZTypes, timespanTypes);
+            }
+
+            Volatile.Write(ref _containmentOperatorTypes, containmentOperatorTypes);
+        }
     }
 
     public override string ToQualifiedName(string objectName)

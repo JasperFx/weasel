@@ -51,7 +51,9 @@ public abstract class PostgresqlDatabase: DatabaseBase<NpgsqlConnection>, IAsync
             Identifier = Identifier
         };
 
-        descriptor.TenantIds.AddRange(TenantIds);
+        // weasel#941: the snapshot, never the live list -- a tenant added or removed while this
+        // runs cannot tear the copy.
+        descriptor.TenantIds.AddRange(TenantIdsSnapshot);
 
         return descriptor;
     }

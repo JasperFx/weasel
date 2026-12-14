@@ -6,6 +6,7 @@ using System.Globalization;
 using JasperFx;
 using JasperFx.Descriptors;
 using JasperFx.MultiTenancy;
+using Weasel.Core.Migrations;
 
 namespace Weasel.Core.MultiTenancy;
 
@@ -56,6 +57,12 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
     private readonly SemaphoreSlim _provisioning = new(1, 1);
 
     private TDataSource? _dataSource;
+
+    // weasel#942: bumped before every eviction, and by every explicit write of a tenant's record. A
+    // cold resolve takes it before reading the control table and publishes what it read only if it
+    // has not moved since, so a tenant deleted or disabled while the read was in flight is not cached
+    // again behind the eviction. See publishResolved.
+    private long _invalidations;
 
     private volatile bool _controlTableProvisioned;
     private volatile bool _seeded;
@@ -150,6 +157,21 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
     /// <summary>The SQL seam.</summary>
     protected IMasterTenantTableDialect Dialect { get; }
+
+    /// <summary>
+    /// Where the control-table DDL the base runs (<see cref="IMasterTenantTableDialect.CreateControlTable" />)
+    /// is reported: <see cref="IMigrationLogger.SchemaChange" /> before it runs, and
+    /// <see cref="IMigrationLogger.OnFailure" /> if it fails. Null, the default, reports it nowhere,
+    /// which is how the base has always run it (weasel#942).
+    /// </summary>
+    /// <remarks>
+    /// A store should hand this the logger its databases use -- its <c>MigrationLogger</c> -- so the
+    /// control table's DDL goes wherever the rest of its DDL goes, rather than nowhere, or to the
+    /// console (the fisher#755 / polecat#1214 shape). Read when the table is provisioned, so a logger
+    /// set after the tenancy is built still applies. A store overriding
+    /// <see cref="ProvisionControlTableAsync" /> with its own migration passes its logger there instead.
+    /// </remarks>
+    public IMigrationLogger? MigrationLogger { get; set; }
 
     /// <summary>The control-plane data source. Built lazily; never opened by the constructor.</summary>
     /// <remarks>
@@ -293,6 +315,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
         // Taken before the read: anything cached after it may be newer than what the read sees.
         var cachedBeforeRead = _databases.ToArray();
+        var generation = currentGeneration();
 
         var rows = await ExecuteAsync(async ct =>
         {
@@ -312,6 +335,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
         }, token).ConfigureAwait(false);
 
         var enabled = new HashSet<string>(_databases.Comparer);
+        var published = new List<(string TenantId, TenantEntry Entry)>();
 
         foreach (var (rawTenantId, rawConnectionString) in rows)
         {
@@ -319,24 +343,38 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
             var connectionString = Options.CorrectConnectionString(rawConnectionString);
             enabled.Add(tenantId);
 
-            var replaced = default(TDatabase);
+            // weasel#942: built outside the dictionary and published with TryAdd / TryUpdate, so a
+            // database built on a lost race is disposed rather than leaked, and the database replaced
+            // is the one this call actually swapped out -- never a stale one from an earlier attempt.
+            var (entry, replaced, loser) = publishFromTable(tenantId, connectionString);
 
-            _databases.AddOrUpdate(tenantId,
-                id => new TenantEntry(connectionString, BuildDatabase(id, connectionString)),
-                (id, existing) =>
-                {
-                    if (string.Equals(existing.ConnectionString, connectionString, StringComparison.Ordinal))
-                    {
-                        return existing;
-                    }
-
-                    replaced = existing.Database;
-                    return new TenantEntry(connectionString, BuildDatabase(id, connectionString));
-                });
+            if (entry is not null)
+            {
+                published.Add((tenantId, entry));
+            }
 
             if (replaced is not null)
             {
                 await DisposeDatabaseAsync(replaced).ConfigureAwait(false);
+            }
+
+            if (loser is not null)
+            {
+                await DisposeDatabaseAsync(loser).ConfigureAwait(false);
+            }
+        }
+
+        // weasel#942: a tenant deleted, disabled or re-recorded on this instance while the read was in
+        // flight may be one the read still saw. Withdraw what this call published rather than cache
+        // it behind the eviction; the next resolve reads the control table again.
+        if (currentGeneration() != generation)
+        {
+            foreach (var (tenantId, entry) in published)
+            {
+                if (_databases.TryRemove(new KeyValuePair<string, TenantEntry>(tenantId, entry)))
+                {
+                    await DisposeDatabaseAsync(entry.Database).ConfigureAwait(false);
+                }
             }
         }
 
@@ -351,6 +389,9 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
             // the read, and is left alone.
             if (_databases.TryGetValue(tenantId, out var current) && ReferenceEquals(current, entry))
             {
+                // A resolve that read this tenant's row before it was deleted or disabled elsewhere
+                // must not cache it again behind this eviction (weasel#942).
+                invalidate();
                 await EvictStaleTenantAsync(tenantId, entry.Database, token).ConfigureAwait(false);
             }
         }
@@ -426,19 +467,31 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
     {
         tenantId = CorrectTenantId(tenantId);
 
-        if (_databases.TryGetValue(tenantId, out var cached))
+        while (true)
         {
-            return cached.Database;
-        }
+            if (_databases.TryGetValue(tenantId, out var cached))
+            {
+                return cached.Database;
+            }
 
-        var connectionString = await LookupConnectionStringAsync(tenantId, token).ConfigureAwait(false);
-        if (connectionString is null)
-        {
-            return null;
-        }
+            var generation = currentGeneration();
+            var connectionString = await LookupConnectionStringAsync(tenantId, token).ConfigureAwait(false);
+            if (connectionString is null)
+            {
+                return null;
+            }
 
-        return _databases.GetOrAdd(tenantId,
-            id => new TenantEntry(connectionString, BuildDatabase(id, connectionString))).Database;
+            var database = publishResolved(tenantId, connectionString, generation, out var loser);
+            if (loser is not null)
+            {
+                await DisposeDatabaseAsync(loser).ConfigureAwait(false);
+            }
+
+            if (database is not null)
+            {
+                return database;
+            }
+        }
     }
 
     /// <summary>The cached database for a tenant, without touching the control table.</summary>
@@ -568,22 +621,31 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
     {
         tenantId = CorrectTenantId(tenantId);
 
-        if (_databases.TryGetValue(tenantId, out var cached))
+        while (true)
         {
-            return new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, cached.Database);
+            if (_databases.TryGetValue(tenantId, out var cached))
+            {
+                return new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, cached.Database);
+            }
+
+            var generation = currentGeneration();
+            var lookup = await LookupTenantAsync(tenantId, token).ConfigureAwait(false);
+            if (lookup.Status != MasterTenantStatus.Enabled)
+            {
+                return new MasterTenantResolution<TDatabase>(lookup.Status, null);
+            }
+
+            var database = publishResolved(tenantId, lookup.ConnectionString!, generation, out var loser);
+            if (loser is not null)
+            {
+                await DisposeDatabaseAsync(loser).ConfigureAwait(false);
+            }
+
+            if (database is not null)
+            {
+                return new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, database);
+            }
         }
-
-        var lookup = await LookupTenantAsync(tenantId, token).ConfigureAwait(false);
-        if (lookup.Status != MasterTenantStatus.Enabled)
-        {
-            return new MasterTenantResolution<TDatabase>(lookup.Status, null);
-        }
-
-        var connectionString = lookup.ConnectionString!;
-        var database = _databases.GetOrAdd(tenantId,
-            id => new TenantEntry(connectionString, BuildDatabase(id, connectionString))).Database;
-
-        return new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, database);
     }
 
     /// <summary>
@@ -639,47 +701,57 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
     {
         tenantId = CorrectTenantId(tenantId);
 
-        if (_databases.TryGetValue(tenantId, out var cached))
+        while (true)
         {
-            resolution = new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, cached.Database);
-            return true;
+            if (_databases.TryGetValue(tenantId, out var cached))
+            {
+                resolution = new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, cached.Database);
+                return true;
+            }
+
+            resolution = default;
+
+            // The read is checked for first: provisioning synchronously is only worth doing when the
+            // read that follows it can be done synchronously too.
+            var sql = Dialect.SelectTenantRow(QualifiedTableName);
+            if (sql is null || !canReadSynchronously() || !ensureControlTableSynchronously())
+            {
+                return false;
+            }
+
+            var generation = currentGeneration();
+
+            (bool Found, string? ConnectionString, bool Disabled) row;
+            try
+            {
+                row = ExecuteSynchronously(() => readTenantRow(sql, tenantId));
+            }
+            catch (NotSupportedException)
+            {
+                // A driver that refuses synchronous commands
+                Volatile.Write(ref _synchronousReads, SynchronousReadsRefused);
+                return false;
+            }
+
+            var lookup = toLookup(row.Found, row.ConnectionString, row.Disabled);
+            if (lookup.Status != MasterTenantStatus.Enabled)
+            {
+                resolution = new MasterTenantResolution<TDatabase>(lookup.Status, null);
+                return true;
+            }
+
+            var database = publishResolved(tenantId, lookup.ConnectionString!, generation, out var loser);
+            if (loser is not null)
+            {
+                DisposeDatabase(loser);
+            }
+
+            if (database is not null)
+            {
+                resolution = new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, database);
+                return true;
+            }
         }
-
-        resolution = default;
-
-        // The read is checked for first: provisioning synchronously is only worth doing when the
-        // read that follows it can be done synchronously too.
-        var sql = Dialect.SelectTenantRow(QualifiedTableName);
-        if (sql is null || !canReadSynchronously() || !ensureControlTableSynchronously())
-        {
-            return false;
-        }
-
-        (bool Found, string? ConnectionString, bool Disabled) row;
-        try
-        {
-            row = ExecuteSynchronously(() => readTenantRow(sql, tenantId));
-        }
-        catch (NotSupportedException)
-        {
-            // A driver that refuses synchronous commands
-            Volatile.Write(ref _synchronousReads, SynchronousReadsRefused);
-            return false;
-        }
-
-        var lookup = toLookup(row.Found, row.ConnectionString, row.Disabled);
-        if (lookup.Status != MasterTenantStatus.Enabled)
-        {
-            resolution = new MasterTenantResolution<TDatabase>(lookup.Status, null);
-            return true;
-        }
-
-        var connectionString = lookup.ConnectionString!;
-        var database = _databases.GetOrAdd(tenantId,
-            id => new TenantEntry(connectionString, BuildDatabase(id, connectionString))).Database;
-
-        resolution = new MasterTenantResolution<TDatabase>(MasterTenantStatus.Enabled, database);
-        return true;
     }
 
     /// <summary>
@@ -905,21 +977,32 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }, token).ConfigureAwait(false);
 
+        // A resolve or refresh that read the old row while this was writing must not publish it over
+        // the entry this is about to cache (weasel#942).
+        invalidate();
+
         // The stored string is the caller's; the built database gets the corrected one.
         var corrected = Options.CorrectConnectionString(connectionString);
-        var replaced = default(TDatabase);
 
-        _databases.AddOrUpdate(tenantId,
-            id => new TenantEntry(corrected, BuildDatabase(id, corrected)),
-            (id, existing) =>
-            {
-                replaced = existing.Database;
-                return new TenantEntry(corrected, BuildDatabase(id, corrected));
-            });
+        // weasel#942: built once, outside the dictionary. The database disposed is the one this call
+        // actually replaced, read fresh on every attempt -- an AddOrUpdate update delegate can run more
+        // than once and leave a stale capture behind, disposing a database twice.
+        var fresh = new TenantEntry(corrected, BuildDatabase(tenantId, corrected));
 
-        if (replaced is not null)
+        while (true)
         {
-            await DisposeDatabaseAsync(replaced).ConfigureAwait(false);
+            if (_databases.TryGetValue(tenantId, out var existing))
+            {
+                if (_databases.TryUpdate(tenantId, fresh, existing))
+                {
+                    await DisposeDatabaseAsync(existing.Database).ConfigureAwait(false);
+                    return;
+                }
+            }
+            else if (_databases.TryAdd(tenantId, fresh))
+            {
+                return;
+            }
         }
     }
 
@@ -945,6 +1028,11 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }, token).ConfigureAwait(false);
+
+        // weasel#942: and again after. A resolve that read the row between the first eviction and the
+        // delete saw it still there; this bumps the generation it took, so it reads again rather than
+        // caching a deleted tenant, and evicts anything one managed to publish in the meantime.
+        await EvictAsync(tenantId).ConfigureAwait(false);
     }
 
     /// <summary>Remove every tenant record and empty the cache.</summary>
@@ -964,6 +1052,14 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }, token).ConfigureAwait(false);
+
+        // weasel#942: as DeleteDatabaseRecordAsync does, evict again after the delete, for whatever a
+        // resolve read between the first evictions and the delete.
+        invalidate();
+        foreach (var tenantId in _databases.Keys.ToList())
+        {
+            await EvictAsync(tenantId).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -1047,16 +1143,38 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
                 return;
             }
 
-            await ExecuteAsync(async ct =>
+            // weasel#942: reported to the migration logger, as every other DDL Weasel runs is. Read
+            // here, not captured at construction, so a logger set after the tenancy is built applies.
+            var logger = MigrationLogger;
+            var sql = Dialect.CreateControlTable(Options.SchemaName, TableName, QualifiedTableName);
+
+            var applied = await ExecuteAsync(async ct =>
             {
                 await using var conn = await MasterDataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
-                await using var cmd = CreateCommand(conn,
-                    Dialect.CreateControlTable(Options.SchemaName, TableName, QualifiedTableName));
+                await using var cmd = CreateCommand(conn, sql);
 
-                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                logger?.SchemaChange(sql);
+
+                try
+                {
+                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    return true;
+                }
+                catch (Exception e) when (logger is not null and not DefaultMigrationLogger)
+                {
+                    // The logger decides, as it does for a migration. DefaultMigrationLogger is left
+                    // out so the failure keeps its own stack trace rather than OnFailure's `throw ex`.
+                    logger.OnFailure(cmd, e);
+                    return false;
+                }
             }, token).ConfigureAwait(false);
 
-            _controlTableProvisioned = true;
+            // A logger that swallowed the failure has not provisioned anything: leave the flag unset so
+            // the next call tries again, rather than remembering a failed attempt as done (weasel#939).
+            if (applied)
+            {
+                _controlTableProvisioned = true;
+            }
         }
         finally
         {
@@ -1186,6 +1304,10 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
     private async ValueTask<bool> EvictAsync(string tenantId)
     {
+        // Before the removal, never after: a resolve that publishes after this removal then sees the
+        // generation it took has moved, and withdraws what it published (weasel#942).
+        invalidate();
+
         if (!_databases.TryRemove(tenantId, out var entry))
         {
             return false;
@@ -1193,6 +1315,118 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
         await DisposeDatabaseAsync(entry.Database).ConfigureAwait(false);
         return true;
+    }
+
+    private long currentGeneration() => Interlocked.Read(ref _invalidations);
+
+    private void invalidate() => Interlocked.Increment(ref _invalidations);
+
+    /// <summary>
+    /// Cache what a cold resolve read from the control table -- unless an eviction ran since
+    /// <paramref name="generation" /> was taken (weasel#942).
+    /// </summary>
+    /// <returns>
+    /// The cached database, or null when the generation moved: the row read may be one being deleted
+    /// or disabled, so nothing this call built is left cached and the caller reads the table again.
+    /// </returns>
+    /// <param name="loser">
+    /// A database this call built and did not leave cached -- another caller published first, or the
+    /// generation moved -- for the caller to dispose. Never one anybody else can have been handed.
+    /// </param>
+    /// <remarks>
+    /// <para>
+    /// The database is built outside the dictionary and published with <c>TryAdd</c>, so concurrent
+    /// cold resolves of one tenant keep exactly one database and dispose the rest. A
+    /// <c>GetOrAdd</c> value factory can run on every racing caller, and the databases it builds for
+    /// the losers were never disposed.
+    /// </para>
+    /// <para>
+    /// Why the check is after the publish rather than before it: an eviction bumps the generation
+    /// <em>before</em> it removes. If this call published before that removal, the removal takes it
+    /// out; if after, this call sees the bump and withdraws it. Either way a tenant whose row was read
+    /// before it was deleted or disabled does not stay cached.
+    /// </para>
+    /// </remarks>
+    private TDatabase? publishResolved(string tenantId, string connectionString, long generation, out TDatabase? loser)
+    {
+        loser = null;
+        TenantEntry? built = null;
+        TenantEntry winner;
+
+        while (true)
+        {
+            if (_databases.TryGetValue(tenantId, out var existing))
+            {
+                winner = existing;
+                break;
+            }
+
+            built ??= new TenantEntry(connectionString, BuildDatabase(tenantId, connectionString));
+            if (_databases.TryAdd(tenantId, built))
+            {
+                winner = built;
+                break;
+            }
+        }
+
+        if (built is not null && !ReferenceEquals(winner, built))
+        {
+            loser = built.Database;
+        }
+
+        if (currentGeneration() == generation)
+        {
+            return winner.Database;
+        }
+
+        // Withdraw only our own entry, and dispose it only if the withdrawal is ours: an eviction that
+        // got there first has already disposed it.
+        if (ReferenceEquals(winner, built)
+            && _databases.TryRemove(new KeyValuePair<string, TenantEntry>(tenantId, built)))
+        {
+            loser = built.Database;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Bring one tenant's cache entry into line with the row <see cref="BuildDatabasesAsync" /> read:
+    /// keep an entry already on that connection string, otherwise add or replace it.
+    /// </summary>
+    /// <returns>
+    /// The entry this call published, or null when it kept the existing one; the database it replaced;
+    /// and a database it built but did not publish, having lost a race. The caller disposes the last two.
+    /// </returns>
+    private (TenantEntry? Published, TDatabase? Replaced, TDatabase? Loser) publishFromTable(
+        string tenantId, string connectionString)
+    {
+        TenantEntry? built = null;
+
+        while (true)
+        {
+            if (_databases.TryGetValue(tenantId, out var existing))
+            {
+                if (string.Equals(existing.ConnectionString, connectionString, StringComparison.Ordinal))
+                {
+                    return (null, null, built?.Database);
+                }
+
+                built ??= new TenantEntry(connectionString, BuildDatabase(tenantId, connectionString));
+                if (_databases.TryUpdate(tenantId, built, existing))
+                {
+                    return (built, existing.Database, null);
+                }
+            }
+            else
+            {
+                built ??= new TenantEntry(connectionString, BuildDatabase(tenantId, connectionString));
+                if (_databases.TryAdd(tenantId, built))
+                {
+                    return (built, null, null);
+                }
+            }
+        }
     }
 
     [SuppressMessage("Reliability", "CA2100:Review SQL queries for security vulnerabilities",

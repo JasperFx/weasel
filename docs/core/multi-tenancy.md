@@ -77,21 +77,29 @@ public interface IDatabaseSizingStrategy_Sample
 
 ## IDatabase.TenantIds
 
-The `IDatabase` interface includes a `TenantIds` property that lists which tenants are assigned to that database instance:
+`IDatabase` tracks which tenants are assigned to that database instance:
 
 <!-- snippet: sample_IDatabase_TenantIds -->
 <a id='snippet-sample_IDatabase_TenantIds'></a>
 ```cs
 public interface IDatabase_TenantIds_Sample
 {
-    List<string> TenantIds { get; }
+    // An immutable snapshot, safe to read while tenants are added or removed
+    IReadOnlyList<string> TenantIdsSnapshot { get; }
+
+    // Thread safe writes
+    bool AddTenantId(string tenantId);
+    bool RemoveTenantId(string tenantId, StringComparison comparison = StringComparison.Ordinal);
+
     // ... other members
 }
 ```
-<sup><a href='https://github.com/JasperFx/weasel/blob/master/src/DocSamples/MultiTenancySamples.cs#L37-L43' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_IDatabase_TenantIds' title='Start of snippet'>anchor</a></sup>
+<sup><a href='https://github.com/JasperFx/weasel/blob/master/src/DocSamples/MultiTenancySamples.cs#L37-L49' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_IDatabase_TenantIds' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
-This is used by the migration infrastructure to apply schema changes to the correct databases when running in a multi-tenant configuration.
+This is used by the migration infrastructure to apply schema changes to the correct databases when running in a multi-tenant configuration, and `Describe()` copies it into the database's descriptor.
+
+Tenants come and go while an application runs, so write them through `AddTenantId` / `RemoveTenantId` and read them through `TenantIdsSnapshot`. The older `TenantIds` property, a plain `List<string>`, is obsolete (weasel#941): a write racing a read of a plain list can throw or return a torn copy. It keeps working until the next major version. It stays the same list instance for the life of the database, it reflects the new methods' writes, and anything written to it directly is folded into the snapshot on the next read. Code still writing it should do so inside `lock (database.TenantIds)`, the lock the new methods take too.
 
 ## CLI Integration
 
