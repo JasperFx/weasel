@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -27,7 +27,7 @@ public sealed class DocumentCausationIdBinder<TDoc>: IDocumentMetadataBinder<TDo
         _dialect = dialect;
         if (causationIdMember is not null)
         {
-            _setter = LambdaBuilder.Setter<TDoc, string?>(causationIdMember);
+            _setter = MetadataMemberSetter.For<TDoc, string?>(causationIdMember);
         }
     }
 

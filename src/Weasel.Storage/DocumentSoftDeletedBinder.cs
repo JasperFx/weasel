@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -34,7 +34,7 @@ public sealed class DocumentSoftDeletedBinder<TDoc>: IDocumentMetadataBinder<TDo
         _dialect = dialect;
         if (member is not null)
         {
-            _setter = LambdaBuilder.Setter<TDoc, bool>(member);
+            _setter = MetadataMemberSetter.For<TDoc, bool>(member);
         }
     }
 

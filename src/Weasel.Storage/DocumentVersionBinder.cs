@@ -5,7 +5,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using JasperFx.Core;
-using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -37,7 +37,7 @@ public sealed class DocumentVersionBinder<TDoc>: IVersionMetadataBinder<TDoc>
         _dialect = dialect;
         if (versionMember is not null)
         {
-            _setter = LambdaBuilder.Setter<TDoc, Guid>(versionMember);
+            _setter = MetadataMemberSetter.For<TDoc, Guid>(versionMember);
         }
     }
 

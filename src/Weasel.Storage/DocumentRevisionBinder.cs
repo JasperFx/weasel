@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -55,12 +56,13 @@ public sealed class DocumentRevisionBinder<TDoc>: IRevisionMetadataBinder<TDoc>
             // use ILongVersioned (documented caveat).
             if (revisionMember.GetRawMemberType() == typeof(int))
             {
-                var intSetter = LambdaBuilder.Setter<TDoc, int>(revisionMember);
-                _setter = (doc, revision) => intSetter(doc, (int)revision);
+                var intSetter = MetadataMemberSetter.For<TDoc, int>(revisionMember);
+                // Null for a member with no setter, the same as the long branch below.
+                _setter = intSetter is null ? null : (doc, revision) => intSetter(doc, (int)revision);
             }
             else
             {
-                _setter = LambdaBuilder.Setter<TDoc, long>(revisionMember);
+                _setter = MetadataMemberSetter.For<TDoc, long>(revisionMember);
             }
         }
     }

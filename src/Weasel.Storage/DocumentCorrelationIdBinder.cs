@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
-using JasperFx.Core.Reflection;
+using Weasel.Storage.Metadata;
 
 namespace Weasel.Storage;
 
@@ -30,7 +30,7 @@ public sealed class DocumentCorrelationIdBinder<TDoc>: IDocumentMetadataBinder<T
         _dialect = dialect;
         if (correlationIdMember is not null)
         {
-            _setter = LambdaBuilder.Setter<TDoc, string?>(correlationIdMember);
+            _setter = MetadataMemberSetter.For<TDoc, string?>(correlationIdMember);
         }
     }
 
