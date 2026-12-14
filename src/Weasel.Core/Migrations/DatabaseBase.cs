@@ -691,19 +691,33 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
                 await initializeSchema(conn, ct).ConfigureAwait(false);
                 var patch = await SchemaMigration.DetermineAsync(conn, Migrator, ct, objects).ConfigureAwait(false);
 
+                var applied = true;
                 if (patch.Difference != SchemaPatchDifference.None)
                 {
-                    await Migrator.ApplyAllAsync(conn, patch, autoCreate, _logger, ct).ConfigureAwait(false);
+                    var logger = FailureRecordingMigrationLogger.For(_logger, out var recorder);
+                    await Migrator.ApplyAllAsync(conn, patch, autoCreate, logger, ct).ConfigureAwait(false);
+
+                    // weasel#939: a logger other than DefaultMigrationLogger may take a failed statement
+                    // and return, and the apply then carries on and finishes without throwing. That keeps
+                    // its contract -- nothing is thrown here either -- but the schema is not known to be
+                    // there, so neither the fingerprint stamp nor the checked cache may say it is.
+                    applied = recorder is not { FailureReported: true };
                 }
 
-                if (fingerprint != null)
+                if (applied)
                 {
-                    // Stamp only after the apply succeeded, still under the global lock.
-                    await SchemaFingerprint.RecordAsync(conn, Migrator, fingerprint, ct)
-                        .ConfigureAwait(false);
-                }
+                    if (fingerprint != null)
+                    {
+                        // Stamp only after the apply succeeded, still under the global lock.
+                        await SchemaFingerprint.RecordAsync(conn, Migrator, fingerprint, ct)
+                            .ConfigureAwait(false);
+                    }
 
-                MarkAllFeaturesAsChecked();
+                    // Every feature, or none: which feature a failed statement belonged to is not known
+                    // here. A feature left unchecked costs one catalog read on its first use, which then
+                    // applies it on its own and caches it only if that apply is clean.
+                    MarkAllFeaturesAsChecked();
+                }
 
                 await globalLock.ReleaseLock(conn, ct).ConfigureAwait(false);
                 holdsGlobalLock = false;
@@ -821,7 +835,14 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
             return new ValueTask();
         }
 
-        return ensureStorageExistsAsync(new List<Type>(), featureType, token);
+        return ensureStorageExistsWithoutResultAsync(featureType, token);
+    }
+
+    private async ValueTask ensureStorageExistsWithoutResultAsync(Type featureType, CancellationToken token)
+    {
+        // No exception for a failure a logger took and returned from: the logger has been told, and the
+        // feature is left unchecked so the next call tries again (weasel#939)
+        await ensureStorageExistsAsync(new List<Type>(), featureType, token).ConfigureAwait(false);
     }
 
 
@@ -835,7 +856,11 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
         foreach (var feature in BuildFeatureSchemas()) _checks[feature.StorageType] = true;
     }
 
-    private async ValueTask ensureStorageExistsAsync(
+    /// <returns>
+    ///     Whether the feature and everything it depends on are known to exist: false when a failed statement
+    ///     was handed to a migration logger that returned (weasel#939), here or in a dependency.
+    /// </returns>
+    private async ValueTask<bool> ensureStorageExistsAsync(
         IList<Type> types,
         Type featureType,
         CancellationToken token = default
@@ -843,7 +868,7 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
     {
         if (_checks.ContainsKey(featureType))
         {
-            return;
+            return true;
         }
 
         var feature = FindFeature(featureType);
@@ -857,25 +882,33 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
         if (_checks.ContainsKey(feature.StorageType))
         {
             _checks[featureType] = true;
-            return;
+            return true;
         }
 
         // Preventing cyclic dependency problems
         if (types.Contains(featureType))
         {
-            return;
+            return true;
         }
 
         types.Fill(featureType);
 
         await initializeSchemaWithNewConnection(token).ConfigureAwait(false);
 
+        // A dependency that failed is not cached, and neither is this feature: once this feature is cached,
+        // its next check returns before it reaches the dependencies, so the failed one would never be
+        // tried again through it.
+        var dependenciesApplied = true;
         foreach (var dependentType in feature.DependentTypes())
         {
-            await ensureStorageExistsAsync(types, dependentType, token).ConfigureAwait(false);
+            if (!await ensureStorageExistsAsync(types, dependentType, token).ConfigureAwait(false))
+            {
+                dependenciesApplied = false;
+            }
         }
 
-        await generateOrUpdateFeature(featureType, feature, token, false).ConfigureAwait(false);
+        return await applyFeatureAsync(featureType, feature, token, false, dependenciesApplied)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -914,10 +947,21 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
     protected async ValueTask generateOrUpdateFeature(Type featureType, IFeatureSchema feature, CancellationToken token,
         bool skipPostProcessing)
     {
+        await applyFeatureAsync(featureType, feature, token, skipPostProcessing, true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Apply one feature and cache it as checked, but only when the apply is clean and
+    ///     <paramref name="dependenciesApplied" /> says its dependencies were too (weasel#939).
+    /// </summary>
+    /// <returns>Whether the feature, and its dependencies, are known to exist.</returns>
+    private async ValueTask<bool> applyFeatureAsync(Type featureType, IFeatureSchema feature, CancellationToken token,
+        bool skipPostProcessing, bool dependenciesApplied)
+    {
         if (_checks.ContainsKey(featureType))
         {
             RegisterCheck(featureType, feature);
-            return;
+            return true;
         }
 
         var schemaObjects = feature.Objects;
@@ -938,15 +982,27 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
             if (_checks.ContainsKey(featureType))
             {
                 RegisterCheck(featureType, feature);
-                return;
+                return true;
             }
 
-            await executeMigration(schemaObjects, token).ConfigureAwait(false);
-            RegisterCheck(featureType, feature);
+            var applied = await executeMigration(schemaObjects, token).ConfigureAwait(false) && dependenciesApplied;
+
+            // Not cached when a statement failed: the next check determines the feature again and retries,
+            // which hands the failure to the logger again instead of skipping the feature for good
+            if (applied)
+            {
+                RegisterCheck(featureType, feature);
+            }
+
+            return applied;
         }
     }
 
-    private async Task executeMigration(ISchemaObject[] schemaObjects, CancellationToken ct = default)
+    /// <returns>
+    ///     False when a statement failed and the migration logger took it and returned (weasel#939). A failure
+    ///     under <see cref="DefaultMigrationLogger" />, or a logger that throws, still throws out of here.
+    /// </returns>
+    private async Task<bool> executeMigration(ISchemaObject[] schemaObjects, CancellationToken ct = default)
     {
         await using var conn = _connectionSource();
 
@@ -957,13 +1013,16 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
 
         if (migration.Difference == SchemaPatchDifference.None)
         {
-            return;
+            return true;
         }
 
         migration.AssertPatchingIsValid(AutoCreate);
 
-        await Migrator.ApplyAllAsync(conn, migration, AutoCreate, _logger, ct)
+        var logger = FailureRecordingMigrationLogger.For(_logger, out var recorder);
+        await Migrator.ApplyAllAsync(conn, migration, AutoCreate, logger, ct)
             .ConfigureAwait(false);
+
+        return recorder is not { FailureReported: true };
     }
 
     private void RegisterCheck(Type featureType, IFeatureSchema feature)

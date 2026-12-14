@@ -341,6 +341,8 @@ database.MigrationLogger = new DefaultMigrationLogger(buffer);
 
 Prefer this over a hand-rolled `IMigrationLogger` when all you want is redirection. Every provider checks `logger is DefaultMigrationLogger` to decide whether a failed migration statement is rethrown with its original stack trace or handed to `OnFailure`, so a custom type changes the stack trace you get on a failure, while the `TextWriter` overload does not.
 
+A custom logger whose `OnFailure` returns instead of throwing lets the migration carry on past the failed statement, and the apply then finishes without an exception. Weasel keeps that behaviour, but it does not treat the schema as created: a database deriving from `DatabaseBase<T>` does not cache a feature as checked, and does not write a [fingerprint](#schema-fingerprinting) stamp, when a statement in its apply failed. A feature whose dependency failed is not cached either. The next `EnsureStorageExistsAsync` for the feature determines it again and retries the DDL, so the failure reaches `OnFailure` again rather than being skipped for good, and the feature is cached once an apply of it is clean.
+
 Databases implementing `IDatabaseWithMigrationLogger` — which includes everything deriving from `DatabaseBase<T>` — expose `MigrationLogger` as a settable property, so tooling that applies many databases can give each one its own destination rather than having them all write to a shared console.
 
 ## Schema Fingerprinting
