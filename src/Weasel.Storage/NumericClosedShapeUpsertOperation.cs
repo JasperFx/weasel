@@ -45,11 +45,22 @@ public sealed class NumericClosedShapeUpsertOperation<TDoc, TId>: ClosedShapeUps
         // ON CONFLICT trailing:
         //   DO UPDATE SET mt_version = CASE WHEN ? = 0 THEN current+1 ELSE ? END
         //   WHERE ? = 0 OR table.mt_version < ?
-        for (var i = 0; i < 4; i++)
-        {
-            parameters[slot + i].Value = Revision;
-            _descriptor.Dialect.SetParameterType(parameters[slot + i], StorageColumnType.Long);
-        }
+        // weasel#948: under BindsStreamVersionTenant the stream-version subquery in the SET
+        // CASE and in the guard each take a bound tenant between the two revision slots:
+        //   rev, tenant, rev, rev, tenant, rev
+        slot = bindRevision(parameters, slot);
+        slot = _descriptor.BindStreamVersionTenant(parameters, slot, _tenantId);
+        slot = bindRevision(parameters, slot);
+        slot = bindRevision(parameters, slot);
+        slot = _descriptor.BindStreamVersionTenant(parameters, slot, _tenantId);
+        bindRevision(parameters, slot);
+    }
+
+    private int bindRevision(DbParameter[] parameters, int slot)
+    {
+        parameters[slot].Value = Revision;
+        _descriptor.Dialect.SetParameterType(parameters[slot], StorageColumnType.Long);
+        return slot + 1;
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)

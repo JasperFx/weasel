@@ -21,6 +21,8 @@
         <Compile Include="..\Weasel.Core.Tests\Storage\LargeEventTypeAllowList.cs" Link="Storage\LargeEventTypeAllowList.cs" />
         <!-- weasel#831: the pooled bdata retry runs the same binary-event dialect. -->
         <Compile Include="..\Weasel.Core.Tests\Storage\BinaryEventSupport.cs" Link="Storage\BinaryEventSupport.cs" />
+        <!-- weasel#948: the stream-version tenant slots run the same Marten-shaped SQL live. -->
+        <Compile Include="..\Weasel.Core.Tests\Storage\StreamVersionTenantSupport.cs" Link="Storage\StreamVersionTenantSupport.cs" />
         <ProjectReference Include="..\Weasel.Testing\Weasel.Testing.csproj" />
     </ItemGroup>
 
