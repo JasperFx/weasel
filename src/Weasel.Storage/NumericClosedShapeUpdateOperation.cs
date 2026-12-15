@@ -45,10 +45,13 @@ public sealed class NumericClosedShapeUpdateOperation<TDoc, TId>: ClosedShapeUpd
         var revisionValue = revisionColumnType == StorageColumnType.Int
             ? (object)checked((int)Revision)
             : Revision;
+        // weasel#948: under BindsStreamVersionTenant the guard's stream-version subquery takes a
+        // bound tenant between the two revision slots: rev, tenant, rev
         parameters[slot].Value = revisionValue;
         _descriptor.Dialect.SetParameterType(parameters[slot], revisionColumnType);
-        parameters[slot + 1].Value = revisionValue;
-        _descriptor.Dialect.SetParameterType(parameters[slot + 1], revisionColumnType);
+        slot = _descriptor.BindStreamVersionTenant(parameters, slot + 1, _tenantId);
+        parameters[slot].Value = revisionValue;
+        _descriptor.Dialect.SetParameterType(parameters[slot], revisionColumnType);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)
@@ -77,17 +80,20 @@ public sealed class NumericClosedShapeUpdateOperation<TDoc, TId>: ClosedShapeUpd
     {
         if (ReferenceEquals(binder, _descriptor.RevisionBinder))
         {
-            // SET mt_version = CASE WHEN ? = 0 THEN current+1 ELSE ? END
-            // (2 slots — Update side never uses UseVersionFromMatchingStream)
+            // SET mt_version = CASE WHEN ? = 0 THEN <auto> ELSE ? END
+            // 2 slots: the stream-version subquery in <auto> references the existing row's
+            // columns. weasel#948: under BindsStreamVersionTenant it takes a bound tenant between
+            // the two revision slots: rev, tenant, rev
             var revisionColumnType = _descriptor.RevisionBinder!.RevisionColumnType;
             var revisionValue = revisionColumnType == StorageColumnType.Int
                 ? (object)checked((int)Revision)
                 : Revision;
             parameters[slot].Value = revisionValue;
             _descriptor.Dialect.SetParameterType(parameters[slot], revisionColumnType);
-            parameters[slot + 1].Value = revisionValue;
-            _descriptor.Dialect.SetParameterType(parameters[slot + 1], revisionColumnType);
-            return slot + 2;
+            slot = _descriptor.BindStreamVersionTenant(parameters, slot + 1, _tenantId);
+            parameters[slot].Value = revisionValue;
+            _descriptor.Dialect.SetParameterType(parameters[slot], revisionColumnType);
+            return slot + 1;
         }
 
         binder.BindParameter(parameters[slot], _document, session);

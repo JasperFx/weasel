@@ -41,10 +41,13 @@ public sealed class NumericClosedShapeOverwriteOperation<TDoc, TId>: ClosedShape
 
         // DO UPDATE SET mt_version = CASE WHEN ? = 0 THEN current+1 ELSE ? END
         // No WHERE guard — Overwrite always wins.
+        // weasel#948: under BindsStreamVersionTenant the stream-version subquery in the CASE
+        // takes a bound tenant between the two revision slots: rev, tenant, rev
         parameters[slot].Value = Revision;
         _descriptor.Dialect.SetParameterType(parameters[slot], StorageColumnType.Long);
-        parameters[slot + 1].Value = Revision;
-        _descriptor.Dialect.SetParameterType(parameters[slot + 1], StorageColumnType.Long);
+        slot = _descriptor.BindStreamVersionTenant(parameters, slot + 1, _tenantId);
+        parameters[slot].Value = Revision;
+        _descriptor.Dialect.SetParameterType(parameters[slot], StorageColumnType.Long);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)

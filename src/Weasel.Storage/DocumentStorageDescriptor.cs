@@ -1,4 +1,6 @@
 #nullable enable
+using System.Data.Common;
+
 namespace Weasel.Storage;
 
 /// <summary>
@@ -158,6 +160,50 @@ public sealed class DocumentStorageDescriptor<TDoc, TId>
     /// (and tenant_id under conjoined tenancy).
     /// </summary>
     public bool UseVersionFromMatchingStream { get; }
+
+    /// <summary>
+    /// weasel#948 (marten#6317): opt-in. When set together with
+    /// <see cref="UseVersionFromMatchingStream"/> and <see cref="IsConjoined"/>, the store's SQL
+    /// matches the stream-version subquery on a bound tenant (<c>mt_streams.tenant_id = ?</c>)
+    /// instead of the existing row's <c>{table}.tenant_id</c> column in the four places the row
+    /// already exists, so PostgreSQL can prune a tenant-partitioned streams table at plan time.
+    /// The Numeric operations then bind the tenant id at one extra slot inside each subquery:
+    /// <list type="bullet">
+    /// <item>Upsert / Overwrite, ON CONFLICT DO UPDATE SET:
+    ///       <c>CASE WHEN ?revision = 0 THEN COALESCE((… tenant_id = ?tenant), …) ELSE ?revision END</c>.</item>
+    /// <item>Upsert, ON CONFLICT guard:
+    ///       <c>where ?revision = 0 or COALESCE((… tenant_id = ?tenant), 0) &lt;= ?revision</c>.</item>
+    /// <item>Update, SET: the same CASE as the ON CONFLICT assignment, in the revision binder's position.</item>
+    /// <item>Update, trailing WHERE guard:
+    ///       <c>(?revision = 0 or COALESCE((… tenant_id = ?tenant), 0) &lt;= ?revision)</c>.</item>
+    /// </list>
+    /// Default <c>false</c>: the slot layout is unchanged for a store whose SQL still references
+    /// the column. No effect when the mapping isn't conjoined or doesn't use the stream version.
+    /// </summary>
+    public bool BindsStreamVersionTenant { get; init; }
+
+    /// <summary>
+    /// Whether the operations bind the extra tenant slot described on
+    /// <see cref="BindsStreamVersionTenant"/>.
+    /// </summary>
+    internal bool BindsStreamVersionTenantSlots
+        => BindsStreamVersionTenant && UseVersionFromMatchingStream && IsConjoined;
+
+    /// <summary>
+    /// Bind the tenant id at <paramref name="slot"/> when
+    /// <see cref="BindsStreamVersionTenantSlots"/> is set; returns the next free slot either way.
+    /// </summary>
+    internal int BindStreamVersionTenant(DbParameter[] parameters, int slot, string tenantId)
+    {
+        if (!BindsStreamVersionTenantSlots)
+        {
+            return slot;
+        }
+
+        parameters[slot].Value = tenantId;
+        Dialect.SetParameterType(parameters[slot], StorageColumnType.String);
+        return slot + 1;
+    }
 
     /// <summary>
     /// Writers that bind the partition PK columns. For Update/Upsert on partitioned tables
