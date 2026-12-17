@@ -64,6 +64,14 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
     // again behind the eviction. See publishResolved.
     private long _invalidations;
 
+    // The generation of the last invalidation of each tenant, and of the last one of all tenants at
+    // once, written with the counter under one lock. A refresh withdraws only what it published for a
+    // tenant invalidated since its read, so a change to another tenant never takes a database out
+    // from under a caller that holds it.
+    private readonly Lock _invalidationLock = new();
+    private readonly Dictionary<string, long> _tenantInvalidations;
+    private long _allInvalidated;
+
     private volatile bool _controlTableProvisioned;
     private volatile bool _seeded;
 
@@ -124,6 +132,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
         QualifiedTableName = dialect.QualifiedTableName(options.SchemaName, tableName);
 
         _databases = new ConcurrentDictionary<string, TenantEntry>(tenantIdComparer ?? StringComparer.Ordinal);
+        _tenantInvalidations = new Dictionary<string, long>(tenantIdComparer ?? StringComparer.Ordinal);
 
         if (options.DataSource is not null)
         {
@@ -365,13 +374,16 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
         }
 
         // weasel#942: a tenant deleted, disabled or re-recorded on this instance while the read was in
-        // flight may be one the read still saw. Withdraw what this call published rather than cache
-        // it behind the eviction; the next resolve reads the control table again.
+        // flight may be one the read still saw. Withdraw what this call published for that tenant
+        // rather than cache it behind the eviction; the next resolve reads the control table again.
+        // Only for that tenant: what it published for the others is still current, and callers may
+        // already hold it.
         if (currentGeneration() != generation)
         {
             foreach (var (tenantId, entry) in published)
             {
-                if (_databases.TryRemove(new KeyValuePair<string, TenantEntry>(tenantId, entry)))
+                if (invalidatedSince(tenantId, generation)
+                    && _databases.TryRemove(new KeyValuePair<string, TenantEntry>(tenantId, entry)))
                 {
                     await DisposeDatabaseAsync(entry.Database).ConfigureAwait(false);
                 }
@@ -391,7 +403,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
             {
                 // A resolve that read this tenant's row before it was deleted or disabled elsewhere
                 // must not cache it again behind this eviction (weasel#942).
-                invalidate();
+                invalidate(tenantId);
                 await EvictStaleTenantAsync(tenantId, entry.Database, token).ConfigureAwait(false);
             }
         }
@@ -979,7 +991,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
         // A resolve or refresh that read the old row while this was writing must not publish it over
         // the entry this is about to cache (weasel#942).
-        invalidate();
+        invalidate(tenantId);
 
         // The stored string is the caller's; the built database gets the corrected one.
         var corrected = Options.CorrectConnectionString(connectionString);
@@ -1055,7 +1067,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
         // weasel#942: as DeleteDatabaseRecordAsync does, evict again after the delete, for whatever a
         // resolve read between the first evictions and the delete.
-        invalidate();
+        invalidateAll();
         foreach (var tenantId in _databases.Keys.ToList())
         {
             await EvictAsync(tenantId).ConfigureAwait(false);
@@ -1306,7 +1318,7 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
     {
         // Before the removal, never after: a resolve that publishes after this removal then sees the
         // generation it took has moved, and withdraws what it published (weasel#942).
-        invalidate();
+        invalidate(tenantId);
 
         if (!_databases.TryRemove(tenantId, out var entry))
         {
@@ -1319,7 +1331,30 @@ public abstract class MasterTableTenancyBase<TDatabase, TDataSource>:
 
     private long currentGeneration() => Interlocked.Read(ref _invalidations);
 
-    private void invalidate() => Interlocked.Increment(ref _invalidations);
+    private void invalidate(string tenantId)
+    {
+        lock (_invalidationLock)
+        {
+            _tenantInvalidations[tenantId] = Interlocked.Increment(ref _invalidations);
+        }
+    }
+
+    private void invalidateAll()
+    {
+        lock (_invalidationLock)
+        {
+            _allInvalidated = Interlocked.Increment(ref _invalidations);
+        }
+    }
+
+    private bool invalidatedSince(string tenantId, long generation)
+    {
+        lock (_invalidationLock)
+        {
+            return _allInvalidated > generation
+                   || (_tenantInvalidations.TryGetValue(tenantId, out var invalidated) && invalidated > generation);
+        }
+    }
 
     /// <summary>
     /// Cache what a cold resolve read from the control table -- unless an eviction ran since

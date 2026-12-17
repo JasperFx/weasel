@@ -1389,6 +1389,56 @@ public class master_table_tenancy: IAsyncDisposable
         public void OnFailure(System.Data.Common.DbCommand command, Exception ex) => Failures.Add(command.CommandText);
     }
 
+    // ------------------------------------------------------------------------------------------
+    // A refresh never disposes a database it has already handed out
+    // ------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task a_refresh_does_not_dispose_a_database_a_caller_already_holds(bool tenantsChangeDuringRefresh)
+    {
+        var token = TestContext.Current.CancellationToken;
+
+        // Another node recorded the tenants, so this tenancy starts with an empty cache.
+        var writer = TenancyFor();
+        await writer.AddDatabaseRecordAsync("blue", "Data Source=blue.db", token);
+        await writer.AddDatabaseRecordAsync("green", "Data Source=green.db", token);
+
+        var tenancy = TenancyFor();
+
+        // Hold the refresh in its second build. By then it has published the first tenant.
+        using var secondBuild = new SemaphoreSlim(0);
+        using var release = new SemaphoreSlim(0);
+        var builds = 0;
+        tenancy.OnBuildDatabase = _ =>
+        {
+            if (Interlocked.Increment(ref builds) != 2) return;
+            secondBuild.Release();
+            release.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+        };
+
+        var refresh = Task.Run(() => tenancy.BuildDatabasesAsync(token), token);
+        (await secondBuild.WaitAsync(TimeSpan.FromSeconds(10), token)).ShouldBeTrue();
+
+        // A caller resolves the tenant the refresh has just published.
+        var published = tenancy.Built.ShouldHaveSingleItem();
+        var handedOut = await tenancy.TryFindDatabaseAsync(published.TenantId, token);
+        handedOut.ShouldBeSameAs(published);
+
+        if (tenantsChangeDuringRefresh)
+        {
+            // Any tenant change on this node moves the generation; here an unrelated tenant is added.
+            await tenancy.AddDatabaseRecordAsync("red", "Data Source=red.db", token);
+        }
+
+        release.Release();
+        await refresh;
+
+        // The tenant is still enabled, and a caller holds its database.
+        published.Disposed.ShouldBeFalse();
+    }
+
     #region test doubles
 
     /// <summary>Stands in for a store's own database type.</summary>
