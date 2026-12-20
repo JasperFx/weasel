@@ -99,7 +99,7 @@ public sealed class ReflectedValueTypeIdentification: IIdentification
         _valueProperty = valueType.ValueProperty;
         (_getter, _setter) = BuildAccessors(idMember);
         _wrap = BuildWrapper(valueType);
-        _generator = PickGenerator(valueType.SimpleType, sequenceKey, guidGenerator);
+        _generator = PickGenerator(documentType, valueType.SimpleType, sequenceKey, guidGenerator);
         _isDefaultInner = BuildDefaultTest(valueType.SimpleType);
     }
 
@@ -157,6 +157,13 @@ public sealed class ReflectedValueTypeIdentification: IIdentification
         // hands back the column's own CLR type, and the only time it differs from the inner type is
         // a widened integer.
         var inner = reader.GetValue(columnOrdinal);
+        if (RawSqlType == typeof(DateOnly))
+        {
+            // weasel#951: Convert.ChangeType knows nothing of DateOnly, and a date comes back as a DateTime
+            // (Npgsql, SqlClient) or as yyyy-MM-dd text (SQLite).
+            return _wrap(DateOnlyIds.From(inner));
+        }
+
         if (inner.GetType() != RawSqlType)
         {
             inner = Convert.ChangeType(inner, RawSqlType, CultureInfo.InvariantCulture);
@@ -217,7 +224,7 @@ public sealed class ReflectedValueTypeIdentification: IIdentification
             $"{valueType.OuterType.FullName} exposes neither a single-argument constructor nor a static factory method, so Weasel cannot build one from its inner {valueType.SimpleType.Name} value.");
     }
 
-    private static Func<ISequenceSource, object> PickGenerator(Type simpleType, Type sequenceKey,
+    private static Func<ISequenceSource, object> PickGenerator(Type documentType, Type simpleType, Type sequenceKey,
         IGuidGenerator guidGenerator)
     {
         if (simpleType == typeof(Guid))
@@ -241,13 +248,18 @@ public sealed class ReflectedValueTypeIdentification: IIdentification
                 "Strong-typed string ids are externally assigned — the caller must populate the id before saving.");
         }
 
+        if (simpleType == typeof(DateOnly))
+        {
+            return _ => throw new InvalidOperationException(DateOnlyIds.NotAssigned(documentType));
+        }
+
         throw new NotSupportedException($"Strong-typed id inner type {simpleType.FullName} is not supported.");
     }
 
     /// <summary>
     ///     Stands in for <c>EqualityComparer&lt;TInner&gt;.Default.Equals(inner, default)</c>, which
     ///     is itself a generic that cannot be closed over a value type here. Written out over the
-    ///     four supported inner types rather than through <c>Activator.CreateInstance</c>, which
+    ///     five supported inner types rather than through <c>Activator.CreateInstance</c>, which
     ///     would need a trim annotation this call site cannot honestly give.
     /// </summary>
     /// <remarks>
@@ -274,6 +286,11 @@ public sealed class ReflectedValueTypeIdentification: IIdentification
         if (simpleType == typeof(string))
         {
             return inner => inner is null;
+        }
+
+        if (simpleType == typeof(DateOnly))
+        {
+            return inner => inner is null || default(DateOnly).Equals(inner);
         }
 
         throw new NotSupportedException($"Strong-typed id inner type {simpleType.FullName} is not supported.");

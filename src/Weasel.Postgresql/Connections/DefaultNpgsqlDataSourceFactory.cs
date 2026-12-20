@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using JasperFx.Core;
 using Npgsql;
 
@@ -14,9 +15,26 @@ public class DefaultNpgsqlDataSourceFactory: INpgsqlDataSourceFactory, IAsyncDis
         DataSources.OnMissing = connectionString =>
         {
             var builder = Builders[connectionString];
-            return builder.Build();
+            var dataSource = builder.Build();
+            Cached.AddOrUpdate(dataSource, CachedMarker);
+            return dataSource;
         };
     }
+
+    // weasel#947: every data source a factory has cached, so a database built on one never disposes it. The
+    // factory hands the same instance to every later Create() for that connection string, and a disposed one
+    // stays in the cache: one database disposing it broke every other database holding it, and every database
+    // built for that connection string afterwards. Weak, so a data source nothing references any more can go.
+    private static readonly ConditionalWeakTable<NpgsqlDataSource, object> Cached = new();
+    private static readonly object CachedMarker = new();
+
+    /// <summary>
+    ///     Is <paramref name="dataSource" /> one a <see cref="DefaultNpgsqlDataSourceFactory" /> built and caches?
+    ///     Such a data source belongs to the factory: it is handed to every database built for its connection
+    ///     string, and the factory disposes it when it is disposed itself. A <see cref="PostgresqlDatabase" />
+    ///     built on one never disposes it (weasel#947).
+    /// </summary>
+    internal static bool IsCached(NpgsqlDataSource dataSource) => Cached.TryGetValue(dataSource, out _);
 
     public DefaultNpgsqlDataSourceFactory(): this(connectionString => new NpgsqlDataSourceBuilder(connectionString))
     {
@@ -26,7 +44,10 @@ public class DefaultNpgsqlDataSourceFactory: INpgsqlDataSourceFactory, IAsyncDis
         DataSources[connectionString];
 
     /// <summary>
-    /// This factory builds and caches the data sources it hands out, so it owns their lifetime.
+    /// This factory builds and caches the data sources it hands out, so it owns their lifetime: it disposes
+    /// them when it is disposed. A <see cref="PostgresqlDatabase" /> built on one of them does not dispose it,
+    /// whatever its own <c>ownsDataSource</c> argument says, because the factory hands the same instance to
+    /// every database built for that connection string (weasel#947).
     /// </summary>
     public virtual bool OwnsDataSource(NpgsqlDataSource dataSource) => true;
 

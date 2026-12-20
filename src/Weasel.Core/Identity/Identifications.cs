@@ -118,6 +118,16 @@ public static class Identifications
         => Close(typeof(StringIdentification<>), documentType, idMember);
 
     /// <summary>
+    ///     <see cref="DateOnlyIdentification{TDoc}" /> — assigned <see cref="DateOnly" /> keys, which the strategy
+    ///     reads back and never generates; <c>default(DateOnly)</c> is refused (weasel#951).
+    /// </summary>
+    [RequiresUnreferencedCode("Builds an FEC-compiled accessor delegate over the id member via LambdaBuilder.")]
+    [RequiresDynamicCode("Closes DateOnlyIdentification<TDoc> over the document type.")]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(DateOnlyIdentification<>))]
+    public static IIdentification ForAssignedDateOnly(Type documentType, MemberInfo idMember)
+        => Close(typeof(DateOnlyIdentification<>), documentType, idMember);
+
+    /// <summary>
     ///     The strong-typed id strategy — Vogen / StronglyTypedId wrappers and F# single-case
     ///     discriminated unions.
     /// </summary>

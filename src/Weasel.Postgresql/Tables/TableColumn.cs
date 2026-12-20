@@ -250,8 +250,23 @@ public partial class TableColumn: ITableColumn
 
     public virtual string AlterColumnTypeSql(Table table, TableColumn changeActual)
     {
+        // weasel#951: text has no assignment cast to date, so without USING the change fails with "column
+        // cannot be cast automatically to type date". A column that held ISO dates as text -- a tag or id a
+        // store kept as a string before it moved to DateOnly -- converts with an explicit cast. Only this
+        // pair, so every other column change renders as it always has.
+        if (isDate(RawType()) && isText(changeActual.RawType()))
+        {
+            return
+                $"alter table {table.Identifier} alter column {QuotedName.PadRight(QuotedName.Length)} type {Type} using {QuotedName}::date;";
+        }
+
         return $"alter table {table.Identifier} alter column {QuotedName.PadRight(QuotedName.Length)} type {Type};";
     }
+
+    private static bool isDate(string rawType) => string.Equals(rawType, "date", StringComparison.OrdinalIgnoreCase);
+
+    private static bool isText(string rawType) =>
+        rawType.ToLowerInvariant() is "text" or "varchar" or "character varying" or "character" or "char";
 
     public string DropColumnSql(Table table)
     {

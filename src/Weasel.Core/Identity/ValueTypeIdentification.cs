@@ -13,13 +13,13 @@ namespace Weasel.Core.Identity;
 ///     <see cref="IIdentification{TDoc,TId}" /> for strong-typed ids — Vogen / StronglyTypedId and
 ///     F# single-case discriminated unions. The document's id member is a wrapper struct/class
 ///     (<typeparamref name="TWrapper" />) over a primitive (<typeparamref name="TInner" />: Guid /
-///     int / long / string).
+///     int / long / string / DateOnly).
 /// </summary>
 /// <remarks>
 ///     Generation strategy depends on the inner type: Guid → an <see cref="IGuidGenerator" />,
 ///     <see cref="SequentialGuid.PostgresOrder" /> unless the caller passes another (sequential, for
 ///     index locality); int / long → per-document Hi-Lo sequence; string → externally assigned
-///     (throws on missing).
+///     (throws on missing); DateOnly → assigned, and <c>default(DateOnly)</c> is refused (weasel#951).
 /// </remarks>
 public sealed class ValueTypeIdentification<TDoc, TWrapper, TInner> : IIdentification<TDoc, TWrapper>
     where TDoc : notnull
@@ -114,7 +114,14 @@ public sealed class ValueTypeIdentification<TDoc, TWrapper, TInner> : IIdentific
     public TWrapper ReadIdFromReader(System.Data.Common.DbDataReader reader, int columnOrdinal)
     {
         // The ADO provider can't unbox a uuid / int / long / varchar column directly into the wrapper
-        // type — read the inner primitive and call the cached wrap delegate.
+        // type — read the inner primitive and call the cached wrap delegate. A DateOnly inner value is read
+        // whatever CLR type the provider hands a date out as (weasel#951); the JIT drops the branch for
+        // every other inner type.
+        if (typeof(TInner) == typeof(DateOnly))
+        {
+            return _wrap((TInner)(object)DateOnlyIds.Read(reader, columnOrdinal));
+        }
+
         var inner = reader.GetFieldValue<TInner>(columnOrdinal);
         return _wrap(inner);
     }
@@ -161,6 +168,11 @@ public sealed class ValueTypeIdentification<TDoc, TWrapper, TInner> : IIdentific
         {
             return _ => throw new InvalidOperationException(
                 "Strong-typed string ids are externally assigned — the caller must populate the id before saving.");
+        }
+        if (simpleType == typeof(DateOnly))
+        {
+            // weasel#951: assigned only. AssignIfMissing reaches here only for default(DateOnly).
+            return _ => throw new InvalidOperationException(DateOnlyIds.NotAssigned(typeof(TDoc)));
         }
         throw new NotSupportedException($"Strong-typed id inner type {simpleType.FullName} is not supported.");
     }
