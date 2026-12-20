@@ -323,6 +323,19 @@ var delta = new TableDelta(table, existing);
 <sup><a href='https://github.com/JasperFx/weasel/blob/master/src/DocSamples/PostgresqlTableSamples.cs#L176-L192' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_pg_table_delta_detection' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
+### Changing a text column to `date`
+
+A column type change is written as `alter column ... type ...`. PostgreSQL has no automatic cast from text to
+`date`, so a `text` or `varchar` column becoming a `date` column (a `DateOnly` in .NET) carries an explicit
+conversion. Since 10.3 ([weasel#951](https://github.com/JasperFx/weasel/issues/951)) the delta renders:
+
+```sql
+alter table public.days alter column value type date using value::date;
+```
+
+The existing values must be dates PostgreSQL can read, such as the `yyyy-MM-dd` text the Critter Stack writes for
+a `DateOnly`. Every other column type change renders as before.
+
 ## Generating DDL
 
 <!-- snippet: sample_pg_table_generate_ddl -->

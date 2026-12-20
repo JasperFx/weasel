@@ -28,5 +28,19 @@ public enum StorageColumnType
     ///     closed-shape event runtime for the serialized event <c>bdata</c> column. A dialect maps this to
     ///     its own provider parameter type in <see cref="IStorageDialect.SetParameterType" />.
     /// </summary>
-    Binary
+    Binary,
+
+    /// <summary>
+    ///     A calendar date with no time of day, bound from a <see cref="System.DateOnly" /> (weasel#951): a
+    ///     DateOnly DCB tag value or document id. Postgres <c>date</c> (<c>NpgsqlDbType.Date</c>), SQL Server
+    ///     <c>date</c> (<c>SqlDbType.Date</c>), SQLite <c>TEXT</c> holding <c>yyyy-MM-dd</c> (Microsoft.Data.Sqlite
+    ///     binds a DateOnly as that text itself), MySQL and Firebird <c>DATE</c>. Oracle refuses a DateOnly
+    ///     parameter (see <c>OracleProvider.DateOnlyAndTimeOnlyRefusal</c>). Where a dialect has to write the
+    ///     value as text, use <c>JasperFx.DocumentIdentity.FormatId</c> or <c>JasperFx.Events.Tags.TagValueCodec</c>,
+    ///     never the current culture's <c>ToString()</c>.
+    /// </summary>
+    /// <remarks>
+    ///     Appended rather than placed beside <see cref="Timestamp" /> so the existing members keep their values.
+    /// </remarks>
+    Date
 }

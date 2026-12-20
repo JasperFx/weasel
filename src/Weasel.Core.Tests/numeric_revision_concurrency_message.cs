@@ -62,6 +62,7 @@ public class numeric_revision_concurrency_message
 
         ex.DocType.ShouldBe(typeof(ConfiguredDoc).FullName);
         ex.Id.ShouldBe(5);
-        ex.Message.ShouldBe(NumericRevisionConcurrency.ToMessage(typeof(ConfiguredDoc), 5));
+        // JasperFx's ConcurrencyException appends a link to its error page after the message it is given.
+        ex.Message.ShouldStartWith(NumericRevisionConcurrency.ToMessage(typeof(ConfiguredDoc), 5));
     }
 }

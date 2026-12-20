@@ -101,6 +101,22 @@ This is used by the migration infrastructure to apply schema changes to the corr
 
 Tenants come and go while an application runs, so write them through `AddTenantId` / `RemoveTenantId` and read them through `TenantIdsSnapshot`. The older `TenantIds` property, a plain `List<string>`, is obsolete (weasel#941): a write racing a read of a plain list can throw or return a torn copy. It keeps working until the next major version. It stays the same list instance for the life of the database, it reflects the new methods' writes, and anything written to it directly is folded into the snapshot on the next read. Code still writing it should do so inside `lock (database.TenantIds)`, the lock the new methods take too.
 
+## Data sources a factory caches
+
+`DefaultNpgsqlDataSourceFactory` (and `SingleNpgsqlDataSourceFactory`, which extends it) builds one
+`NpgsqlDataSource` per connection string, caches it, and hands that same instance to every database built for the
+connection string. Since 10.3 ([weasel#947](https://github.com/JasperFx/weasel/issues/947)) a `PostgresqlDatabase`
+built on a data source such a factory caches never disposes it, whatever its `ownsDataSource` argument says, and
+its `OwnsDataSource` reports `false`. The factory disposes what it cached when it is disposed itself.
+
+Before 10.3 a tenant database disposed that shared data source when master table tenancy let it go: a tenant
+evicted by a refresh or disabled, a tenant recorded again, or the database a lookup built and then discarded after
+losing a race with another lookup of the same new tenant. Every other database on that connection string, and
+every database built for it afterwards, then failed with `ObjectDisposedException` until the process restarted.
+
+A data source the factory did not build, such as one you pass in yourself, is unchanged: a database told it owns
+one still disposes it.
+
 ## CLI Integration
 
 Weasel's command-line tools (accessed through the JasperFx CLI) are multi-tenancy aware:

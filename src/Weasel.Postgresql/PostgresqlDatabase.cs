@@ -32,7 +32,7 @@ public abstract class PostgresqlDatabase: DatabaseBase<NpgsqlConnection>, IAsync
     ): base(logger, autoCreate, migrator, identifier, () => dataSource.CreateConnection())
     {
         DataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
-        OwnsDataSource = ownsDataSource;
+        _ownsDataSource = ownsDataSource;
 
         // ReSharper disable once VirtualMemberCallInConstructor
         var descriptor = Describe();
@@ -91,7 +91,17 @@ public abstract class PostgresqlDatabase: DatabaseBase<NpgsqlConnection>, IAsync
     /// dispose it — disposing an externally-owned <see cref="NpgsqlDataSource"/> aborts every physical connection
     /// rented from it, including those still in use elsewhere. Defaults to <c>true</c> for backwards compatibility.
     /// </summary>
-    public bool OwnsDataSource { get; }
+    /// <remarks>
+    /// Always <c>false</c> for a data source a <see cref="Connections.DefaultNpgsqlDataSourceFactory" /> caches,
+    /// whatever the constructor was told (weasel#947). That factory hands the same instance to every database
+    /// built for the connection string, keeps handing it out after one of them disposes it, and disposes it
+    /// itself when it is disposed. A database disposing it -- a tenant evicted, recorded again, or built and
+    /// then discarded by a lookup that lost a race -- broke every other database on that connection string with
+    /// <see cref="ObjectDisposedException" /> until the process restarted.
+    /// </remarks>
+    public bool OwnsDataSource => _ownsDataSource && !Connections.DefaultNpgsqlDataSourceFactory.IsCached(DataSource);
+
+    private readonly bool _ownsDataSource;
 
     protected override ISchemaObject[] possiblyCheckForSchemas(ISchemaObject[] objects)
     {
