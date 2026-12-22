@@ -111,7 +111,7 @@ $$;
 
     /// <summary>
     ///     The first line of the section a written script ends with when it builds indexes concurrently
-    ///     (weasel#961).
+    ///     (weasel#961), or drops them concurrently (weasel#963).
     /// </summary>
     public const string ConcurrentIndexSectionHeader =
         "-- weasel: the statements below build indexes CONCURRENTLY (weasel#961).";
@@ -131,7 +131,7 @@ $$;
         writer.WriteLine("");
         writer.WriteLine(ConcurrentIndexSectionHeader);
         writer.WriteLine("-- They must run outside a transaction, after everything above has committed, one statement at a time.");
-        writer.WriteLine("-- PostgreSQL refuses CREATE INDEX CONCURRENTLY inside a transaction block or a function, so they are");
+        writer.WriteLine("-- PostgreSQL refuses CREATE INDEX CONCURRENTLY and DROP INDEX CONCURRENTLY inside a transaction block or a function, so they are");
         writer.WriteLine("-- not part of the script above. Do not apply them with psql --single-transaction or inside a migration");
         writer.WriteLine("-- tool's per-script transaction: give them a script of their own that runs without one.");
         writer.WriteLine("");
@@ -157,7 +157,7 @@ $$;
     /// <summary>
     ///     Write the creation of one index. A concurrent build written into a script (<see cref="WriteScript" />)
     ///     is held back and written after the rest of it (weasel#961); anywhere else it is written in place, as
-    ///     before.
+    ///     before. A concurrent drop comes through here too, between the same markers (weasel#963).
     /// </summary>
     internal static void WriteIndexCreation(TextWriter writer, string sql)
     {

@@ -26,10 +26,36 @@ internal static class StringWriterExtensions
         }
     }
 
+    /// <summary>
+    ///     Drop <paramref name="index" />, concurrently when it is declared <see cref="IndexDefinition.IsConcurrent" />.
+    /// </summary>
+    /// <remarks>
+    ///     weasel#963. PostgreSQL refuses <c>DROP INDEX CONCURRENTLY</c> inside a transaction block, a function or a
+    ///     multi-statement command, exactly as it refuses a concurrent build. A concurrent drop is therefore written
+    ///     between the index creation markers, as a concurrent build is: the migrator runs it as a command of its own,
+    ///     and a written script holds it back with the builds and writes it after the rest of the script (weasel#961),
+    ///     in the order it was written. An index on a partitioned table is always dropped plainly, because PostgreSQL
+    ///     cannot drop a partitioned index concurrently.
+    /// </remarks>
     public static void WriteDropIndex(this TextWriter writer, Table table, IndexDefinition index)
+        => writer.WriteDropIndex(table, index, index.IsConcurrent);
+
+    /// <summary>
+    ///     Drop <paramref name="index" />, concurrently only when <paramref name="concurrently" /> says so. A drop that
+    ///     the script recreates in place straight after has to stay in place, so it is written plainly.
+    /// </summary>
+    public static void WriteDropIndex(this TextWriter writer, Table table, IndexDefinition index, bool concurrently)
     {
-        var concurrently = index.IsConcurrent ? "concurrently " : string.Empty;
-        writer.WriteLine($"drop index {concurrently}if exists {table.Identifier.Schema}.{index.QuotedName};");
+        var sql = $"if exists {table.Identifier.Schema}.{index.QuotedName};";
+
+        if (!concurrently || table.Partitioning != null)
+        {
+            writer.WriteLine($"drop index {sql}");
+            return;
+        }
+
+        PostgresqlMigrator.WriteIndexCreation(writer,
+            $"{IndexDefinition.IndexCreationBeginComment}{Environment.NewLine}drop index concurrently {sql}{Environment.NewLine}{IndexDefinition.IndexCreationEndComment}");
     }
 
     public static void WriteDropFunction(this TextWriter writer, Function function)

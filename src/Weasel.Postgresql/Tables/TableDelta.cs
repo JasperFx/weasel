@@ -215,7 +215,10 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithPostPro
         var recreatedIndexes = matchedIndexesOnRegeneratedColumns();
         var recreatedForeignKeys = matchedForeignKeysOnRegeneratedColumns();
 
-        foreach (var index in recreatedIndexes) writer.WriteDropIndex(Expected, index);
+        // Dropped in place and plainly, never held back with the concurrent statements (weasel#963): the column's drop
+        // below would take the index anyway, and a drop moved to the end of a script would remove the index recreated
+        // after the column
+        foreach (var index in recreatedIndexes) writer.WriteDropIndex(Expected, index, concurrently: false);
         foreach (var foreignKey in recreatedForeignKeys) foreignKey.WriteDropStatement(Expected, writer);
 
         writeMissingAndDifferentColumns(writer);
@@ -698,10 +701,12 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithPostPro
         // Extra indexes
         foreach (var extra in Indexes.Extras) PostgresqlMigrator.WriteIndexCreation(writer, extra.ToCreateSql(Actual!));
 
-        // Different indexes
+        // Different indexes. The drop stays in place, because the index is created again right after it under the same
+        // name, so it is written plainly even for a concurrent index (weasel#963): held back to the end of a script,
+        // it would run after that creation
         foreach (var change in Indexes.Different)
         {
-            writer.WriteDropIndex(Actual!, change.Expected);
+            writer.WriteDropIndex(Actual!, change.Expected, concurrently: false);
             PostgresqlMigrator.WriteIndexCreation(writer, change.Actual.ToCreateSql(Actual!));
         }
     }
