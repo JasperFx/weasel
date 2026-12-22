@@ -416,11 +416,32 @@ public partial class IndexDefinition: ITableIndex
         }
 
         return parent.Partitioning != null
-            ? toPartitionedConcurrentDDL(parent)
+            ? toPartitionedConcurrentDDL(parent, null)
             : writeOneStatement(parent, concurrently: true);
     }
 
-    private string toPartitionedConcurrentDDL(Table parent)
+    /// <summary>
+    ///     As <see cref="ToCreateSql(Table, bool)" />, for an index being added to a table that already
+    ///     exists in the database, where <paramref name="actual" /> is the table as read back from it.
+    /// </summary>
+    /// <remarks>
+    ///     The expected table names only the partitions its policy wants. A rolling window keeps the
+    ///     partitions that have aged out of it, and PostgreSQL marks a partitioned index valid only when
+    ///     <em>every</em> partition has an index attached to it. So the children are built for the
+    ///     partitions the database has as well, or the parent would stay invalid, be reported as drift
+    ///     by <see cref="Matches" /> and be rebuilt on every run (weasel#503).
+    /// </remarks>
+    internal string ToCreateSql(Table parent, bool concurrently, Table? actual)
+    {
+        if (!concurrently || parent.Partitioning == null)
+        {
+            return ToCreateSql(parent, concurrently);
+        }
+
+        return toPartitionedConcurrentDDL(parent, actual);
+    }
+
+    private string toPartitionedConcurrentDDL(Table parent, Table? actual)
     {
         var builder = new StringBuilder();
         var schema = parent.Identifier.Schema;
@@ -429,7 +450,23 @@ public partial class IndexDefinition: ITableIndex
         builder.AppendLine(createStatement(parent, QuotedName, parent.Identifier.ToString(),
             concurrently: false, onlyParent: true));
 
-        foreach (var partition in parent.Partitioning!.PartitionTableNames(parent))
+        var partitions = parent.Partitioning!.PartitionTableNames(parent).ToList();
+        if (actual != null)
+        {
+            // Partitions the database holds but the expected table no longer names, such as the ones a
+            // rolling window has aged out of. Read from the partitions FetchExisting found in pg_inherits,
+            // not from actual.Partitioning, whose names come from its rules (a default it may not have).
+            foreach (var existing in actual.PartitionStorageParameters.Keys)
+            {
+                if (string.Equals(existing.Schema, schema, StringComparison.OrdinalIgnoreCase)
+                    && !partitions.Contains(existing.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    partitions.Add(existing.Name);
+                }
+            }
+        }
+
+        foreach (var partition in partitions)
         {
             var childName = ChildIndexName(parent, partition);
             var quotedChild = SchemaUtils.QuoteName(childName);

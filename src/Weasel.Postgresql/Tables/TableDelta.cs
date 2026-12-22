@@ -230,16 +230,16 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithPostPro
         var concurrently = rules is PostgresqlMigrator { BuildIndexesConcurrentlyOnAlter: true };
 
         foreach (var indexDefinition in Indexes.Missing)
-            writer.WriteLine(indexDefinition.ToCreateSql(Expected, concurrently || indexDefinition.IsConcurrent));
+            writer.WriteLine(indexDefinition.ToCreateSql(Expected, concurrently || indexDefinition.IsConcurrent, Actual));
 
         foreach (var change in Indexes.Different)
-            writer.WriteLine(change.Expected.ToCreateSql(Expected, concurrently || change.Expected.IsConcurrent));
+            writer.WriteLine(change.Expected.ToCreateSql(Expected, concurrently || change.Expected.IsConcurrent, Actual));
 
         // ...and back
         foreach (var foreignKey in recreatedForeignKeys) foreignKey.WriteAddStatement(Expected, writer);
 
         foreach (var index in recreatedIndexes)
-            writer.WriteLine(index.ToCreateSql(Expected, concurrently || index.IsConcurrent));
+            writer.WriteLine(index.ToCreateSql(Expected, concurrently || index.IsConcurrent, Actual));
 
         // Need to make Primary key changes before dropping extra columns
         writePrimaryKeyChanges(writer);
