@@ -17,7 +17,7 @@ namespace Weasel.Storage;
 ///     </para>
 ///     <para>
 ///         <b>Deletions are recognized by type before role.</b> A by-id deletion
-///         (<see cref="IDeletion" />) carries its identity; a soft delete is an <c>UPDATE</c> whose role is
+///         (<see cref="IDeletion" />, or a version-checked <see cref="IVersionCheckedDeletion" />) carries its identity; a soft delete is an <c>UPDATE</c> whose role is
 ///         still <see cref="OperationRole.Deletion" />, so testing the role first would report every by-id
 ///         deletion without its id. An operation whose role is <see cref="OperationRole.Deletion" /> but
 ///         which is not an <see cref="IDeletion" /> — a predicate delete — is reported with a
@@ -67,6 +67,14 @@ public class StorageChangeSet: IDocumentChangeSet
             if (operation is IDeletion deletion)
             {
                 (deleted ??= []).Add(new StorageDocumentDeletion(operation.DocumentType, deletion.Id));
+                continue;
+            }
+
+            // weasel#962: a version-checked delete returns its row, so it cannot be an IDeletion, but it
+            // still names the id it deleted.
+            if (operation is IVersionCheckedDeletion checkedDeletion)
+            {
+                (deleted ??= []).Add(new StorageDocumentDeletion(operation.DocumentType, checkedDeletion.Id));
                 continue;
             }
 

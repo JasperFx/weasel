@@ -260,6 +260,14 @@ public class ClosedShapeSubClassDocumentStorage<TDoc, TRoot, TId>: IDocumentStor
     /// <inheritdoc />
     public IDeletion HardDeleteForId(TId id, string tenantId) => Root.HardDeleteForId(id, tenantId);
 
+    /// <inheritdoc />
+    public IVersionCheckedDeletion DeleteForIdExpectedVersion(TId id, Guid version, string tenantId)
+        => Root.DeleteForIdExpectedVersion(id, version, tenantId);
+
+    /// <inheritdoc />
+    public IVersionCheckedDeletion DeleteForIdExpectedRevision(TId id, long revision, string tenantId)
+        => Root.DeleteForIdExpectedRevision(id, revision, tenantId);
+
     // ---- loads: the root's, narrowed to the sub-class ----
 
     /// <inheritdoc />
