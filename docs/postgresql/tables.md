@@ -105,6 +105,37 @@ table.Indexes.Add(index);
 
 Indexes support GIN, GiST, BRIN, and hash methods via the `IndexMethod` enum. Expression-based indexes and sort order (`SortOrder`, `NullsSortOrder`) are also available.
 
+### Building an index concurrently
+
+Set `IsConcurrent` on an index to build it with `CREATE INDEX CONCURRENTLY`, which does not block the
+table's writers. Setting `BuildIndexesConcurrentlyOnAlter` on the `PostgresqlMigrator` does the same for
+every index added to a table that already exists. On a partitioned table the index is built as PostgreSQL
+requires: the parent index `ON ONLY` the parent, an index built concurrently on each partition, and an
+`ALTER INDEX ... ATTACH PARTITION` for each.
+
+PostgreSQL refuses `CREATE INDEX CONCURRENTLY` inside a transaction block or a function. When Weasel
+applies a migration itself, it runs each concurrent build as a command of its own. A patch script
+written for later, by `db-patch` or `WriteMigrationFileAsync`, can't do that, so the concurrent builds
+are moved out of the rest of the script and written at its end, after a comment block:
+
+```sql
+-- weasel: the statements below build indexes CONCURRENTLY (weasel#961).
+-- They must run outside a transaction, after everything above has committed, one statement at a time.
+-- PostgreSQL refuses CREATE INDEX CONCURRENTLY inside a transaction block or a function, so they are
+-- not part of the script above. Do not apply them with psql --single-transaction or inside a migration
+-- tool's per-script transaction: give them a script of their own that runs without one.
+
+--WEASEL_INDEX_CREATION_BEGIN
+CREATE INDEX CONCURRENTLY idx_docs_body ON public.docs USING btree (body);
+--WEASEL_INDEX_CREATION_END
+```
+
+Everything above that comment block, including a transactional script's `DO` block, can be applied
+in one transaction. The partitioned form moves as a whole, so an `ATTACH PARTITION` never runs before
+the index it attaches. `PostgresqlMigrator.ConcurrentIndexSectionHeader` is the comment block's first
+line, so a deployment script can split the file there. A script without a concurrent build is written
+as before.
+
 ### Full Text Indexes
 
 `FullTextIndexDefinition` builds a GIN index over a `tsvector`. In the ordinary case you give it the

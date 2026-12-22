@@ -48,9 +48,10 @@ $$;
     ///     </para>
     ///     <para>
     ///     Off by default because it changes what a generated patch script is rather than only how fast
-    ///     it runs: a concurrent build cannot run inside a transaction, so the script stops being
-    ///     runnable as one block (applying it through <see cref="PostgresqlMigrator" /> is unaffected —
-    ///     it already splits on the index-creation markers and each statement auto-commits). A failed
+    ///     it runs: a concurrent build cannot run inside a transaction, so a written script ends with a
+    ///     section of concurrent builds that has to run outside one (weasel#961; see
+    ///     <see cref="ConcurrentIndexSectionHeader" />). Applying it through <see cref="PostgresqlMigrator" />
+    ///     is unaffected — it already splits on the index-creation markers and each statement auto-commits. A failed
     ///     concurrent build also leaves an invalid index behind that has to be dropped before a retry,
     ///     where a transactional migration rolls back clean.
     ///     </para>
@@ -84,19 +85,13 @@ $$;
             writer.WriteLine("");
         }
 
-        if (IsTransactional)
-        {
-            // The DO block is one transaction already, and plpgsql has no BEGIN/COMMIT statements to
-            // open another: a delta that needs one (a partitioning rebuild, weasel#882) writes into this
-            // and leaves its own out
-            var step = new OneTransactionWriter();
-            writeStep(this, step);
-            writer.Write(step.ToString());
-        }
-        else
-        {
-            writeStep(this, writer);
-        }
+        // The DO block is one transaction already, and plpgsql has no BEGIN/COMMIT statements to open
+        // another: a delta that needs one (a partitioning rebuild, weasel#882) writes into this and leaves
+        // its own out. Either body also collects the concurrent index builds, which cannot run in it
+        // (weasel#961).
+        IScriptBody body = IsTransactional ? new TransactionalScriptBody() : new ScriptBody();
+        writeStep(this, (TextWriter)body);
+        writer.Write(body.ToString());
 
         if (Role.IsNotEmpty())
         {
@@ -110,6 +105,69 @@ $$;
             writer.WriteLine("END;");
             writer.WriteLine("$tran$;");
         }
+
+        writeConcurrentIndexBuilds(writer, body.ConcurrentIndexBuilds);
+    }
+
+    /// <summary>
+    ///     The first line of the section a written script ends with when it builds indexes concurrently
+    ///     (weasel#961).
+    /// </summary>
+    public const string ConcurrentIndexSectionHeader =
+        "-- weasel: the statements below build indexes CONCURRENTLY (weasel#961).";
+
+    // weasel#961. PostgreSQL refuses CREATE INDEX CONCURRENTLY inside a transaction block or a function, so a
+    // script that carried one among its other DDL failed however it was applied: inside its own DO block, under
+    // psql --single-transaction, or in a migration tool's per-script transaction. The builds go after the rest of
+    // the script instead, each one as the index wrote it (the partitioned form's ON ONLY, per-partition builds and
+    // ATTACHes together), under a header that says how to run them.
+    private void writeConcurrentIndexBuilds(TextWriter writer, IReadOnlyList<string> builds)
+    {
+        if (builds.Count == 0)
+        {
+            return;
+        }
+
+        writer.WriteLine("");
+        writer.WriteLine(ConcurrentIndexSectionHeader);
+        writer.WriteLine("-- They must run outside a transaction, after everything above has committed, one statement at a time.");
+        writer.WriteLine("-- PostgreSQL refuses CREATE INDEX CONCURRENTLY inside a transaction block or a function, so they are");
+        writer.WriteLine("-- not part of the script above. Do not apply them with psql --single-transaction or inside a migration");
+        writer.WriteLine("-- tool's per-script transaction: give them a script of their own that runs without one.");
+        writer.WriteLine("");
+
+        if (Role.IsNotEmpty())
+        {
+            writer.WriteLine($"SET ROLE {Role};");
+            writer.WriteLine("");
+        }
+
+        foreach (var build in builds)
+        {
+            writer.WriteLine(build);
+        }
+
+        if (Role.IsNotEmpty())
+        {
+            writer.WriteLine("");
+            writer.WriteLine("RESET ROLE;");
+        }
+    }
+
+    /// <summary>
+    ///     Write the creation of one index. A concurrent build written into a script (<see cref="WriteScript" />)
+    ///     is held back and written after the rest of it (weasel#961); anywhere else it is written in place, as
+    ///     before.
+    /// </summary>
+    internal static void WriteIndexCreation(TextWriter writer, string sql)
+    {
+        if (writer is IScriptBody body && sql.Contains(IndexDefinition.IndexCreationBeginComment, StringComparison.Ordinal))
+        {
+            body.ConcurrentIndexBuilds.Add(sql);
+            return;
+        }
+
+        writer.WriteLine(sql);
     }
 
     public override void WriteSchemaCreationSql(IEnumerable<string> schemaNames, TextWriter writer)
@@ -415,7 +473,26 @@ $$;
     /// <summary>
     ///     A script whose statements run as one transaction that something else has opened
     /// </summary>
-    private sealed class OneTransactionWriter: StringWriter;
+    private class OneTransactionWriter: StringWriter;
+
+    /// <summary>
+    ///     What <see cref="WriteScript" /> hands its continuation: the script's body, and the concurrent index
+    ///     builds held back from it (weasel#961)
+    /// </summary>
+    private interface IScriptBody
+    {
+        List<string> ConcurrentIndexBuilds { get; }
+    }
+
+    private sealed class TransactionalScriptBody: OneTransactionWriter, IScriptBody
+    {
+        public List<string> ConcurrentIndexBuilds { get; } = new();
+    }
+
+    private sealed class ScriptBody: StringWriter, IScriptBody
+    {
+        public List<string> ConcurrentIndexBuilds { get; } = new();
+    }
 
     private static async Task rollbackAsync(DbCommand failed)
     {

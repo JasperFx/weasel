@@ -105,6 +105,35 @@ public partial class IndexDefinition: ITableIndex
 
     public bool IsClustered { get; set; }
 
+    /// <summary>
+    ///     Build the index with <c>WITH (ONLINE = ON)</c>, so the table's writers are not blocked while it
+    ///     builds (weasel#960). Off by default.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         Online index operations exist only on Enterprise and Developer editions, Azure SQL Database,
+    ///         Azure SQL Managed Instance and Azure SQL Edge (<c>SERVERPROPERTY('EngineEdition')</c> 3, 5, 8
+    ///         or 9). Any other edition refuses <c>ONLINE = ON</c> when it compiles the batch, so the
+    ///         creation statement checks the edition when it runs and builds the index offline on the
+    ///         others, with a comment in the script saying so. The script works on every edition, which
+    ///         matters for a patch script written now and applied somewhere else later.
+    ///     </para>
+    ///     <para>
+    ///         Like PostgreSQL's <c>IsConcurrent</c>, this is how an index is <em>built</em>, not what it is.
+    ///         SQL Server does not record it, so delta detection compares an online and an offline build of
+    ///         the same index as equal, and it is not one of
+    ///         <see cref="ITableIndex.HasProviderSpecificOptions" />.
+    ///     </para>
+    /// </remarks>
+    public bool IsOnline { get; set; }
+
+    /// <summary>
+    ///     The <c>SERVERPROPERTY('EngineEdition')</c> values of the editions that can build an index with
+    ///     <c>ONLINE = ON</c>: Enterprise and Developer (3), Azure SQL Database (5), Azure SQL Managed
+    ///     Instance (8) and Azure SQL Edge (9).
+    /// </summary>
+    internal static readonly IReadOnlyList<int> OnlineIndexEngineEditions = [3, 5, 8, 9];
+
 
     public string Name
     {
@@ -162,7 +191,26 @@ public partial class IndexDefinition: ITableIndex
     {
         writer.WriteLine(
             $"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'{SchemaUtils.EscapeLiteral(Name)}' AND object_id = OBJECT_ID(N'{SchemaUtils.EscapeLiteral(parent.Identifier.QualifiedName)}'))");
-        writer.WriteLine($"    {ToDDL(parent)}");
+
+        if (!IsOnline)
+        {
+            writer.WriteLine($"    {ToDDL(parent)}");
+            return;
+        }
+
+        // weasel#960. An edition without online index operations refuses ONLINE = ON when it compiles the
+        // batch, not when it runs the statement, so an IF around a plain CREATE INDEX fails there anyway. The
+        // online build goes through EXEC, which is compiled only on the branch that runs it.
+        writer.WriteLine("BEGIN");
+        writer.WriteLine(
+            "    -- ONLINE = ON needs Enterprise or Developer edition, Azure SQL Database, Azure SQL Managed Instance or Azure SQL Edge.");
+        writer.WriteLine("    -- On any other edition the index is built offline, and the table's writers wait while it builds.");
+        writer.WriteLine(
+            $"    IF CAST(SERVERPROPERTY('EngineEdition') AS int) IN ({OnlineIndexEngineEditions.Select(x => x.ToString()).Join(", ")})");
+        writer.WriteLine($"        EXEC(N'{SchemaUtils.EscapeLiteral(ToDDL(parent, true, true))}');");
+        writer.WriteLine("    ELSE");
+        writer.WriteLine($"        {ToDDL(parent)}");
+        writer.WriteLine("END");
     }
 
     /// <summary>
@@ -171,6 +219,14 @@ public partial class IndexDefinition: ITableIndex
     ///     opted into <see cref="CompareColumnDirection" />.
     /// </summary>
     internal virtual string ToDDL(Table parent, bool usePerColumnDirection)
+        => ToDDL(parent, usePerColumnDirection, false);
+
+    /// <summary>
+    ///     Render the index, with <c>ONLINE = ON</c> among its options when <paramref name="online" /> says
+    ///     so. Only <see cref="WriteCreateStatement" /> asks for the online form, behind its edition check;
+    ///     every other rendering, the comparison one included, is the offline build (weasel#960).
+    /// </summary>
+    internal string ToDDL(Table parent, bool usePerColumnDirection, bool online)
     {
         var builder = new StringBuilder();
 
@@ -216,9 +272,20 @@ public partial class IndexDefinition: ITableIndex
             builder.Append($"({Predicate})");
         }
 
+        var options = new List<string>();
         if (FillFactor.HasValue && FillFactor > 0)
         {
-            builder.Append($" WITH (fillfactor={FillFactor})");
+            options.Add($"fillfactor={FillFactor}");
+        }
+
+        if (online)
+        {
+            options.Add("ONLINE = ON");
+        }
+
+        if (options.Count > 0)
+        {
+            builder.Append($" WITH ({options.Join(", ")})");
         }
 
         builder.Append(";");

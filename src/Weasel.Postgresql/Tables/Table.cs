@@ -175,7 +175,8 @@ public partial class Table: TableBase<TableColumn, IndexDefinition, ForeignKey>,
         foreach (var index in Indexes)
         {
             writer.WriteLine();
-            writer.WriteLine(allowConcurrentIndexes ? index.ToCreateSql(this) : index.ToCreateSql(this, concurrently: false));
+            PostgresqlMigrator.WriteIndexCreation(writer,
+                allowConcurrentIndexes ? index.ToCreateSql(this) : index.ToCreateSql(this, concurrently: false));
         }
     }
 

@@ -461,6 +461,53 @@ public abstract class ClosedShapeDocumentStorage<TDoc, TId>: IClosedShapeDocumen
     public IStorageOperation? RestoreForId(TId id, string tenantId)
         => _rules.BuildRestoration(this, id, ByIdFilter(id), tenantId);
 
+    // weasel#962: one statement per kind, asked of the rules object the first time it is needed. A
+    // race builds it twice and keeps either; both are the same immutable SQL.
+    private VersionCheckedDeleteStatement? _versionCheckedDelete;
+    private VersionCheckedDeleteStatement? _revisionCheckedDelete;
+
+    /// <inheritdoc />
+    public IVersionCheckedDeletion DeleteForIdExpectedVersion(TId id, Guid version, string tenantId)
+    {
+        if (_descriptor.ConcurrencyMode != ConcurrencyMode.Optimistic)
+        {
+            throw new InvalidOperationException(
+                $"{typeof(TDoc).FullName} does not use Guid optimistic concurrency, so a delete cannot check an expected version. Enable optimistic concurrency for it, or check a numeric revision if it uses those.");
+        }
+
+        var statement = _versionCheckedDelete ??= versionCheckedDeleteStatement(ExpectedVersionKind.GuidVersion);
+        var rawId = RawIdentityValue(id);
+        return configure(statement.ForExpectedVersion(typeof(TDoc), id, rawId, version), rawId, tenantId);
+    }
+
+    /// <inheritdoc />
+    public IVersionCheckedDeletion DeleteForIdExpectedRevision(TId id, long revision, string tenantId)
+    {
+        if (_descriptor.ConcurrencyMode != ConcurrencyMode.Numeric)
+        {
+            throw new InvalidOperationException(
+                $"{typeof(TDoc).FullName} does not use numeric revisions, so a delete cannot check an expected revision. Enable numeric revisions for it, or check a Guid version if it uses optimistic concurrency.");
+        }
+
+        var statement = _revisionCheckedDelete ??= versionCheckedDeleteStatement(ExpectedVersionKind.NumericRevision);
+        var rawId = RawIdentityValue(id);
+        return configure(statement.ForExpectedRevision(typeof(TDoc), id, rawId, revision), rawId, tenantId);
+    }
+
+    private VersionCheckedDeleteStatement versionCheckedDeleteStatement(ExpectedVersionKind kind)
+        => _rules.BuildVersionCheckedDeleteStatement(this, kind)
+           ?? throw new NotSupportedException(
+               $"The store behind {typeof(TDoc).FullName}'s storage supplies no version-checked delete.");
+
+    private VersionCheckedDeletion configure(VersionCheckedDeletion deletion, object rawId, string tenantId)
+    {
+        deletion.TenantId = tenantId;
+        deletion.Dialect = Dialect;
+        deletion.RawIdSqlType = _descriptor.Identification.RawSqlType;
+        _rules.ConfigureVersionCheckedDeletion(deletion);
+        return deletion;
+    }
+
     /// <summary>
     ///     Run the rules object's <see cref="IClosedShapeStorageRules{TDoc,TId}.TruncateSql" />; a table
     ///     that does not exist yet has nothing to truncate.

@@ -120,6 +120,41 @@ IF COL_LENGTH(N'dbo.users', N'nickname') IS NULL
     alter table dbo.users add nickname varchar(100) NULL;
 ```
 
+### Building an index online
+
+An offline index build makes the table's writers wait until it finishes. On a large table that can be
+seconds. Set `IsOnline` to build the index with `WITH (ONLINE = ON)` instead:
+
+```cs
+table.Indexes.Add(new IndexDefinition("ix_users_email")
+{
+    Columns = new[] { "email" },
+    IsOnline = true
+});
+```
+
+Only Enterprise and Developer editions, Azure SQL Database, Azure SQL Managed Instance and Azure SQL
+Edge have online index operations. Any other edition refuses `ONLINE = ON` when it compiles the
+batch. So Weasel checks the edition when the script runs, and builds the index offline on the other
+editions. The online build goes through `EXEC`, because only dynamic SQL is compiled after the check:
+
+```sql
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'ix_users_email' AND object_id = OBJECT_ID(N'dbo.users'))
+BEGIN
+    -- ONLINE = ON needs Enterprise or Developer edition, Azure SQL Database, Azure SQL Managed Instance or Azure SQL Edge.
+    -- On any other edition the index is built offline, and the table's writers wait while it builds.
+    IF CAST(SERVERPROPERTY('EngineEdition') AS int) IN (3, 5, 8, 9)
+        EXEC(N'CREATE INDEX ix_users_email ON dbo.users (email) WITH (ONLINE = ON);');
+    ELSE
+        CREATE INDEX ix_users_email ON dbo.users (email);
+END
+```
+
+The same script therefore works on every edition, including a patch script written now and applied
+to another server later. `IsOnline` says how the index is built, not what it is. SQL Server does not
+record it, so delta detection treats an online and an offline build of the same index as equal, and
+turning it on or off never causes a migration. A `JsonIndexDefinition` refuses it.
+
 ## Delta Detection
 
 Compare the expected table definition against the actual database state:

@@ -187,6 +187,40 @@ public interface IClosedShapeStorageRules<TDoc, TId>
         string tenantId) => null;
 
     /// <summary>
+    ///     The version-checked delete statement for this document type (weasel#962), or null when the
+    ///     store offers none. Called at most once per storage and <paramref name="kind" />, the first
+    ///     time a version-checked delete of that kind is asked for; the storage keeps the answer.
+    ///     Default: null, so <c>DeleteForIdExpectedVersion</c> and <c>DeleteForIdExpectedRevision</c>
+    ///     throw <see cref="NotSupportedException" />.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         Render it with the engine's <see cref="IVersionCheckedDeleteDialect" /> over the table's
+    ///         columns, in the delete style the document type's ordinary <c>Delete</c> uses: soft where
+    ///         the type soft-deletes. The storage has already checked that the descriptor's
+    ///         <see cref="ConcurrencyMode" /> matches <paramref name="kind" />.
+    ///     </para>
+    ///     <para>
+    ///         To raise the store's own exception, set <see cref="VersionCheckedDeletion.FailureFactory" />
+    ///         in <see cref="ConfigureVersionCheckedDeletion" />; the default records JasperFx's
+    ///         <c>ConcurrencyException</c>.
+    ///     </para>
+    /// </remarks>
+    /// <param name="storage">The storage asking.</param>
+    /// <param name="kind">Whether the delete checks a Guid version or a numeric revision.</param>
+    VersionCheckedDeleteStatement? BuildVersionCheckedDeleteStatement(IDocumentStorage<TDoc, TId> storage,
+        ExpectedVersionKind kind) => null;
+
+    /// <summary>
+    ///     Adjust each version-checked deletion before the storage hands it out: a store-specific
+    ///     <see cref="VersionCheckedDeletion.FailureFactory" />, say (weasel#962). The storage has already
+    ///     set the tenant, the dialect and the raw id's SQL type. Default: nothing.
+    /// </summary>
+    void ConfigureVersionCheckedDeletion(VersionCheckedDeletion deletion)
+    {
+    }
+
+    /// <summary>
     ///     The descriptor a write operation is built over. Default: the storage's own. A store whose
     ///     write SQL depends on the session or the document (an unguarded variant under a session that
     ///     ignores concurrency, say) returns a different descriptor here.

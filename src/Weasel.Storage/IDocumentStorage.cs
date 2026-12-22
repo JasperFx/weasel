@@ -175,4 +175,31 @@ public interface IDocumentStorage<T, TId>: IDocumentStorage<T>, IIdentitySetter<
     DbCommand BuildLoadCommand(TId id, string tenantId);
     DbCommand BuildLoadManyCommand(TId[] ids, string tenantId);
     object RawIdentityValue(TId id);
+
+    /// <summary>
+    ///     The delete of one id that succeeds only while the row still carries Guid version
+    ///     <paramref name="version" /> (weasel#962): soft where the document type soft-deletes, hard
+    ///     otherwise. A missing row, an already-deleted row, or another version deletes nothing, and the
+    ///     operation records a concurrency failure.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The document type does not use Guid optimistic concurrency.</exception>
+    /// <exception cref="NotSupportedException">The storage, or the store behind it, has no version-checked delete.</exception>
+    /// <remarks>
+    ///     Added in weasel#962. The default throws, so a storage implemented outside Weasel before the
+    ///     member existed is not mistaken for one that checked the version.
+    /// </remarks>
+    IVersionCheckedDeletion DeleteForIdExpectedVersion(TId id, Guid version, string tenantId)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} predates IDocumentStorage<T, TId>.DeleteForIdExpectedVersion.");
+
+    /// <summary>
+    ///     The delete of one id that succeeds only while the row's numeric revision <b>equals</b>
+    ///     <paramref name="revision" /> (weasel#962). See <see cref="DeleteForIdExpectedVersion" />.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The document type does not use numeric revisions.</exception>
+    /// <exception cref="NotSupportedException">The storage, or the store behind it, has no version-checked delete.</exception>
+    /// <remarks>Added in weasel#962. The default throws, for the reason given on <see cref="DeleteForIdExpectedVersion" />.</remarks>
+    IVersionCheckedDeletion DeleteForIdExpectedRevision(TId id, long revision, string tenantId)
+        => throw new NotSupportedException(
+            $"{GetType().FullName} predates IDocumentStorage<T, TId>.DeleteForIdExpectedRevision.");
 }
