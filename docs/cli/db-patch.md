@@ -21,8 +21,9 @@ This generates two files:
 
 On SQLite, a change that rebuilt a table (a column type, a foreign key, a primary key) is undone by rebuilding it back into its previous shape, so the rollback keeps the rows. Like the forward file, the script does not switch off foreign key enforcement around the rebuild, and does not set `legacy_alter_table`, so its final rename fails with `error in view ...` when a view names the table; `SchemaMigration.RollbackAllAsync` handles both, as `ApplyAllAsync` does going forward.
 
-On PostgreSQL, an index built concurrently can't run inside a transaction, so the patch file ends with
-those builds, after a comment block that says to run them outside one. See
+On PostgreSQL, an index built or dropped concurrently can't run inside a transaction, so the patch file
+ends with those builds, and the rollback file with those drops, after a comment block that says to run
+them outside one. See
 [building an index concurrently](/postgresql/tables#building-an-index-concurrently).
 
 ## Options

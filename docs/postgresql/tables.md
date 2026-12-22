@@ -121,7 +121,7 @@ are moved out of the rest of the script and written at its end, after a comment 
 ```sql
 -- weasel: the statements below build indexes CONCURRENTLY (weasel#961).
 -- They must run outside a transaction, after everything above has committed, one statement at a time.
--- PostgreSQL refuses CREATE INDEX CONCURRENTLY inside a transaction block or a function, so they are
+-- PostgreSQL refuses CREATE INDEX CONCURRENTLY and DROP INDEX CONCURRENTLY inside a transaction block or a function, so they are
 -- not part of the script above. Do not apply them with psql --single-transaction or inside a migration
 -- tool's per-script transaction: give them a script of their own that runs without one.
 
@@ -135,6 +135,14 @@ in one transaction. The partitioned form moves as a whole, so an `ATTACH PARTITI
 the index it attaches. `PostgresqlMigrator.ConcurrentIndexSectionHeader` is the comment block's first
 line, so a deployment script can split the file there. A script without a concurrent build is written
 as before.
+
+A concurrent index is dropped concurrently, and `DROP INDEX CONCURRENTLY` has the same restriction, so
+its drop is moved to that section too, as in a rollback (`.drop`) script that removes a concurrent index
+the patch added. When Weasel applies a migration itself, a concurrent drop runs as a command of its own.
+Some drops stay in place and are written as a plain `DROP INDEX`: one the script recreates under the same
+name straight after it, such as a rollback restoring an index's old definition or an index on a
+generated column whose expression changed, and any index on a partitioned table, which PostgreSQL can't
+drop concurrently.
 
 ### Full Text Indexes
 
