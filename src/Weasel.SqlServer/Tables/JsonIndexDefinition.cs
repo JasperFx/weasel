@@ -77,12 +77,13 @@ public class JsonIndexDefinition: IndexDefinition
         if (IncludedColumns is { Length: > 0 }) unsupported.Add(nameof(IncludedColumns));
         if (SortOrder != SortOrder.Asc) unsupported.Add(nameof(SortOrder));
         if (DescendingColumns.Count > 0) unsupported.Add(nameof(DescendingColumns));
+        if (IsOnline) unsupported.Add(nameof(IsOnline));
 
         if (unsupported.Count > 0)
         {
             throw new InvalidOperationException(
                 $"JSON index '{Name}' sets {unsupported.Join(", ")}, which CREATE JSON INDEX does not support. "
-                + "Use a computed-column index for a unique, clustered, filtered, covering or descending index.");
+                + "Use a computed-column index for a unique, clustered, filtered, covering, descending or online index.");
         }
 
         if (Columns.Length != 1)
