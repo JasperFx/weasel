@@ -230,16 +230,16 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithPostPro
         var concurrently = rules is PostgresqlMigrator { BuildIndexesConcurrentlyOnAlter: true };
 
         foreach (var indexDefinition in Indexes.Missing)
-            writer.WriteLine(indexDefinition.ToCreateSql(Expected, concurrently || indexDefinition.IsConcurrent, Actual));
+            PostgresqlMigrator.WriteIndexCreation(writer, indexDefinition.ToCreateSql(Expected, concurrently || indexDefinition.IsConcurrent, Actual));
 
         foreach (var change in Indexes.Different)
-            writer.WriteLine(change.Expected.ToCreateSql(Expected, concurrently || change.Expected.IsConcurrent, Actual));
+            PostgresqlMigrator.WriteIndexCreation(writer, change.Expected.ToCreateSql(Expected, concurrently || change.Expected.IsConcurrent, Actual));
 
         // ...and back
         foreach (var foreignKey in recreatedForeignKeys) foreignKey.WriteAddStatement(Expected, writer);
 
         foreach (var index in recreatedIndexes)
-            writer.WriteLine(index.ToCreateSql(Expected, concurrently || index.IsConcurrent, Actual));
+            PostgresqlMigrator.WriteIndexCreation(writer, index.ToCreateSql(Expected, concurrently || index.IsConcurrent, Actual));
 
         // Need to make Primary key changes before dropping extra columns
         writePrimaryKeyChanges(writer);
@@ -696,13 +696,13 @@ public class TableDelta: SchemaObjectDelta<Table>, ISchemaObjectDeltaWithPostPro
         foreach (var indexDefinition in Indexes.Missing) writer.WriteDropIndex(Expected, indexDefinition);
 
         // Extra indexes
-        foreach (var extra in Indexes.Extras) writer.WriteLine(extra.ToCreateSql(Actual!));
+        foreach (var extra in Indexes.Extras) PostgresqlMigrator.WriteIndexCreation(writer, extra.ToCreateSql(Actual!));
 
         // Different indexes
         foreach (var change in Indexes.Different)
         {
             writer.WriteDropIndex(Actual!, change.Expected);
-            writer.WriteLine(change.Actual.ToCreateSql(Actual!));
+            PostgresqlMigrator.WriteIndexCreation(writer, change.Actual.ToCreateSql(Actual!));
         }
     }
 
