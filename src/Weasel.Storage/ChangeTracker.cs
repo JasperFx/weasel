@@ -2,6 +2,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
+using JasperFx;
 
 namespace Weasel.Storage;
 
@@ -10,15 +11,26 @@ namespace Weasel.Storage;
 /// save time, detects changes by JSON comparison, producing the upsert/overwrite operation that
 /// persists the change.
 /// </summary>
+/// <remarks>
+/// A document implementing <see cref="IBinaryDocument"/> keeps its payload out of the JSON, so for
+/// one of those the tracker also compares <see cref="IBinaryDocument.BinaryData"/> against a copy
+/// taken when the document was loaded or last saved, and a change to the payload alone is saved too
+/// (weasel#956, from marten#6351). The baseline is a copy rather than the array reference, so a
+/// payload changed in place is noticed. The cost is a second copy of every payload a dirty-tracking
+/// session holds; a session that loads large payloads and does not need automatic change detection
+/// should not be a dirty-tracking one.
+/// </remarks>
 public class ChangeTracker<T>: IChangeTracker where T : notnull
 {
     private readonly T _document;
     private string _json;
+    private byte[]? _binaryData;
 
     public ChangeTracker(IStorageSession session, T document)
     {
         _document = document;
         _json = session.Serializer.ToCleanJson(document);
+        _binaryData = copyOfBinaryData(document);
     }
 
     public object Document => _document;
@@ -29,14 +41,13 @@ public class ChangeTracker<T>: IChangeTracker where T : notnull
 
         // The document is unchanged when it serializes to the text it serialized to on load.
         // By default this ordinal compare is the whole detector — see SemanticallyEqual for the
-        // fallback and why it is opt-in.
-        if (string.Equals(_json, newJson, StringComparison.Ordinal))
-        {
-            operation = null;
-            return false;
-        }
+        // fallback and why it is opt-in. The payload of an IBinaryDocument is not in the JSON, so
+        // it is compared on its own, and only when the JSON says nothing changed: a JSON change
+        // writes the whole row, payload included.
+        var jsonUnchanged = string.Equals(_json, newJson, StringComparison.Ordinal)
+                            || (session.UseSemanticJsonChangeDetection && SemanticallyEqual(_json, newJson));
 
-        if (session.UseSemanticJsonChangeDetection && SemanticallyEqual(_json, newJson))
+        if (jsonUnchanged && !binaryDataChanged())
         {
             operation = null;
             return false;
@@ -109,5 +120,22 @@ public class ChangeTracker<T>: IChangeTracker where T : notnull
     public void Reset(IStorageSession session)
     {
         _json = session.Serializer.ToCleanJson(_document);
+        _binaryData = copyOfBinaryData(_document);
     }
+
+    private bool binaryDataChanged()
+    {
+        if (_document is not IBinaryDocument binary)
+        {
+            return false;
+        }
+
+        var current = binary.BinaryData;
+        return current is null
+            ? _binaryData is not null
+            : _binaryData is null || !current.AsSpan().SequenceEqual(_binaryData);
+    }
+
+    private static byte[]? copyOfBinaryData(T document)
+        => document is IBinaryDocument binary ? (byte[]?)binary.BinaryData?.Clone() : null;
 }

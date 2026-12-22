@@ -325,8 +325,135 @@ public class change_tracker
     }
 
     // ------------------------------------------------------------------------------------------
+    // weasel#956: the payload of an IBinaryDocument, which is never in the JSON
+    // ------------------------------------------------------------------------------------------
+
+    private static BinaryTrackedDoc binaryDoc(byte[]? payload) => new() { BinaryData = payload };
+
+    [Fact]
+    public void the_payload_really_is_not_in_the_json_the_tracker_compares()
+    {
+        theSession.Serializer.ToCleanJson(binaryDoc([1, 2, 3])).ShouldNotContain("binaryData");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void an_untouched_binary_document_is_not_dirty(bool semantic)
+    {
+        theSession.SemanticFallback = semantic;
+        var tracker = new ChangeTracker<TrackedDoc>(theSession, binaryDoc([1, 2, 3]));
+
+        tracker.DetectChanges(theSession, out var operation).ShouldBeFalse();
+        operation.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(false, "replaced")]
+    [InlineData(false, "in-place")]
+    [InlineData(false, "nulled")]
+    [InlineData(false, "from-null")]
+    [InlineData(false, "emptied")]
+    [InlineData(true, "replaced")]
+    [InlineData(true, "in-place")]
+    [InlineData(true, "nulled")]
+    [InlineData(true, "from-null")]
+    [InlineData(true, "emptied")]
+    public void a_change_to_the_payload_alone_is_detected(bool semantic, string change)
+    {
+        theSession.SemanticFallback = semantic;
+        var document = binaryDoc(change == "from-null" ? null : [1, 2, 3]);
+        var tracker = new ChangeTracker<TrackedDoc>(theSession, document);
+
+        switch (change)
+        {
+            case "replaced":
+                document.BinaryData = [4, 5, 6];
+                break;
+            case "in-place":
+                // The baseline is a copy, so an edit to the same array is still seen
+                document.BinaryData![1] = 99;
+                break;
+            case "nulled":
+                document.BinaryData = null;
+                break;
+            case "from-null":
+                document.BinaryData = [7];
+                break;
+            case "emptied":
+                document.BinaryData = [];
+                break;
+        }
+
+        tracker.DetectChanges(theSession, out var operation).ShouldBeTrue();
+        operation.ShouldBeSameAs(theSession.TheUpsert);
+    }
+
+    [Fact]
+    public void a_new_array_with_the_same_bytes_is_not_a_change()
+    {
+        var document = binaryDoc([1, 2, 3]);
+        var tracker = new ChangeTracker<TrackedDoc>(theSession, document);
+
+        document.BinaryData = [1, 2, 3];
+
+        tracker.DetectChanges(theSession, out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void reset_rebaselines_the_payload()
+    {
+        var document = binaryDoc([1, 2, 3]);
+        var tracker = new ChangeTracker<TrackedDoc>(theSession, document);
+
+        document.BinaryData = [4, 5, 6];
+        tracker.DetectChanges(theSession, out _).ShouldBeTrue();
+
+        tracker.Reset(theSession);
+        tracker.DetectChanges(theSession, out _).ShouldBeFalse();
+
+        document.BinaryData[0] = 0;
+        tracker.DetectChanges(theSession, out _).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void a_payload_change_routes_through_overwrite_when_concurrency_is_disabled()
+    {
+        theSession.Concurrency = ConcurrencyChecks.Disabled;
+        theSession.TheStorage.UseOptimisticConcurrency.Returns(true);
+
+        var document = binaryDoc([1, 2, 3]);
+        var tracker = new ChangeTracker<TrackedDoc>(theSession, document);
+        document.BinaryData = [4];
+
+        tracker.DetectChanges(theSession, out var operation).ShouldBeTrue();
+        operation.ShouldBeSameAs(theSession.TheOverwrite);
+    }
+
+    [Fact]
+    public void a_json_change_on_a_binary_document_is_still_detected()
+    {
+        var document = binaryDoc([1, 2, 3]);
+        var tracker = new ChangeTracker<TrackedDoc>(theSession, document);
+
+        document.Name = "changed";
+
+        tracker.DetectChanges(theSession, out var operation).ShouldBeTrue();
+        operation.ShouldBeSameAs(theSession.TheUpsert);
+    }
+
+    // ------------------------------------------------------------------------------------------
     // Test doubles
     // ------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Tracked as a <see cref="TrackedDoc" />, the way a store tracks a sub class under the root's
+    /// storage, so the stub provider graph serves it.
+    /// </summary>
+    public class BinaryTrackedDoc: TrackedDoc, JasperFx.IBinaryDocument
+    {
+        public byte[]? BinaryData { get; set; }
+    }
 
     public class TrackedDoc
     {

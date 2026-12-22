@@ -34,6 +34,9 @@ public class SystemTextJsonSerializer : ISerializer
     public SystemTextJsonSerializer(JsonSerializerOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+
+        // weasel#956: IBinaryDocument.BinaryData is stored in a column of its own, never in the JSON
+        BinaryDocumentTypeInfoResolver.ExcludeFrom(_options);
     }
 
     /// <summary>
@@ -80,9 +83,16 @@ public class SystemTextJsonSerializer : ISerializer
     /// <summary>
     ///     Apply custom configuration to the underlying JsonSerializerOptions.
     /// </summary>
+    /// <remarks>
+    ///     A configure action that replaces the <see cref="JsonSerializerOptions.TypeInfoResolver" /> (with a
+    ///     source-generated <see cref="JsonSerializerContext" />, say) gets it wrapped in a
+    ///     <see cref="BinaryDocumentTypeInfoResolver" /> afterwards, so <c>IBinaryDocument.BinaryData</c> stays out
+    ///     of the JSON (weasel#956).
+    /// </remarks>
     public void Configure(Action<JsonSerializerOptions> configure)
     {
         configure(_options);
+        BinaryDocumentTypeInfoResolver.ExcludeFrom(_options);
     }
 
     // polecat#273: the shared members inherited from Weasel.Core.ISerializer are intentionally
@@ -399,7 +409,8 @@ public class SystemTextJsonSerializer : ISerializer
             });
         }
 
-        _options.TypeInfoResolver = resolver;
+        // weasel#956: the new resolver keeps IBinaryDocument.BinaryData out of the JSON like the one it replaces
+        _options.TypeInfoResolver = BinaryDocumentTypeInfoResolver.Wrap(resolver);
 
         if (_nonPublicMembersStorage.HasFlag(NonPublicMembersStorage.NonPublicDefaultConstructor) ||
             _nonPublicMembersStorage.HasFlag(NonPublicMembersStorage.NonPublicConstructor))
