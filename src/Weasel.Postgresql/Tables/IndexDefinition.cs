@@ -1082,6 +1082,11 @@ public partial class IndexDefinition: ITableIndex
             .Replace(", ", ",")
             .Trim()
             .TrimEnd(new[] { ';' })
+            // weasel#966: removing a trailing "TABLESPACE pg_default" above leaves "... ) ;", so a space is
+            // still in front of the semicolon once it is gone. PostgreSQL never prints the clause for the
+            // default tablespace, so without this an index declared with TableSpace = "pg_default" read as
+            // changed and was re-created at every migration.
+            .TrimEnd()
             .ToLowerInvariant();
     }
 }

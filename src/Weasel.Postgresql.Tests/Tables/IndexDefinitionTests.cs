@@ -435,6 +435,21 @@ public class IndexDefinitionTests
     }
 
     [Fact]
+    public void the_pg_default_tablespace_matches_the_catalog_form_without_the_clause()
+    {
+        // weasel#966: PostgreSQL never prints TABLESPACE for the default tablespace
+        var table = new Table("mt_doc_user");
+        var actual = IndexDefinition.Parse("CREATE INDEX idx_1 ON public.mt_doc_user USING btree (user_name DESC)");
+
+        var expected = new IndexDefinition("idx_1")
+        {
+            Columns = new[] { "user_name" }, SortOrder = SortOrder.Desc, TableSpace = "pg_default"
+        };
+
+        IndexDefinition.CanonicizeDdl(expected, table).ShouldBe(IndexDefinition.CanonicizeDdl(actual, table));
+    }
+
+    [Fact]
     public void ensure_asc_sort_order_nulls_default_is_handled_properly()
     {
         var table = new Table("mt_doc_user");
