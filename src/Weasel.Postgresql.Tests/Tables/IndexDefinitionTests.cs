@@ -390,6 +390,36 @@ public class IndexDefinitionTests
     }
 
     [Fact]
+    public void a_varchar_cast_on_a_string_literal_is_not_a_difference()
+    {
+        // weasel#968: what PostgreSQL prints for coalesce(<varchar column>, '')
+        var table = new Table("mt_doc_user");
+        var actual = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.mt_doc_user USING gin (setweight(to_tsvector('english'::regconfig, (COALESCE(name, ''::character varying))::text), 'A'::\"char\"))");
+
+        var expected = new IndexDefinition("idx_1")
+        {
+            Columns = new[] { "setweight(to_tsvector('english', coalesce(name, '')), 'A')" },
+            Method = IndexMethod.gin
+        };
+
+        IndexDefinition.CanonicizeDdl(actual, table).ShouldBe(IndexDefinition.CanonicizeDdl(expected, table));
+    }
+
+    [Fact]
+    public void a_varchar_cast_on_a_column_is_still_a_difference()
+    {
+        // weasel#968 drops the cast on a quoted literal only: on a column it changes what is indexed
+        var table = new Table("mt_doc_user");
+        var cast = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.mt_doc_user USING btree (((data ->> 'Name'::text))::character varying)");
+        var plain = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.mt_doc_user USING btree ((data ->> 'Name'::text))");
+
+        IndexDefinition.CanonicizeDdl(cast, table).ShouldNotBe(IndexDefinition.CanonicizeDdl(plain, table));
+    }
+
+    [Fact]
     public void ensure_tablespace_is_handled_properly()
     {
         var table = new Table("mt_doc_user");

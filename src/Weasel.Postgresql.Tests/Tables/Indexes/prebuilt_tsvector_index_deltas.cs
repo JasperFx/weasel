@@ -61,6 +61,56 @@ public class prebuilt_tsvector_index_deltas(): IndexDeltasDetectionContext("fts_
     }
 
     /// <summary>
+    ///     weasel#968: Marten writes a duplicated member in a weighted index as
+    ///     <c>coalesce(&lt;column&gt;, '')</c>. Over a <c>varchar</c> column PostgreSQL gives that back as
+    ///     <c>(COALESCE(first_name, ''::character varying))::text</c>, and the literal's cast used to stay in
+    ///     the comparison, so the index read as changed and was rebuilt at every migration.
+    /// </summary>
+    [PgVersionTargetedFact(MinimumVersion = "10.0")]
+    public Task a_weighted_index_over_a_varchar_column_round_trips()
+    {
+        // first_name is a string column, so varchar
+        theTable.Indexes.Add(FullTextIndexDefinition.ForTsVector(
+            PostgresqlObjectName.From(theTable.Identifier),
+            "setweight(to_tsvector('english', coalesce(first_name, '')), 'A') || " +
+            "setweight(to_tsvector('english', coalesce(data ->> 'Description', '')), 'C')"));
+
+        return AssertNoDeltasAfterPatching();
+    }
+
+    /// <summary>
+    ///     weasel#968 with a single weighted <c>varchar</c> member, where no <c>||</c> is involved.
+    /// </summary>
+    [PgVersionTargetedFact(MinimumVersion = "10.0")]
+    public Task a_single_weighted_varchar_member_round_trips()
+    {
+        theTable.Indexes.Add(FullTextIndexDefinition.ForTsVector(
+            PostgresqlObjectName.From(theTable.Identifier),
+            "setweight(to_tsvector('english', coalesce(last_name, '')), 'B')"));
+
+        return AssertNoDeltasAfterPatching();
+    }
+
+    /// <summary>
+    ///     weasel#968's normalisation must not hide a real change to the varchar member.
+    /// </summary>
+    [PgVersionTargetedFact(MinimumVersion = "10.0")]
+    public async Task changing_the_varchar_member_of_a_weighted_index_is_detected_as_an_update()
+    {
+        var name = PostgresqlObjectName.From(theTable.Identifier);
+        theTable.Indexes.Add(FullTextIndexDefinition.ForTsVector(name,
+            "setweight(to_tsvector('english', coalesce(first_name, '')), 'A')"));
+
+        await CreateSchemaObjectInDatabase(theTable);
+
+        theTable.Indexes.Clear();
+        theTable.Indexes.Add(FullTextIndexDefinition.ForTsVector(name,
+            "setweight(to_tsvector('english', coalesce(last_name, '')), 'A')"));
+
+        await AssertIndexUpdate($"{theTable.Identifier.Name}_idx_fts");
+    }
+
+    /// <summary>
     ///     Changing the weights is a real change and has to be seen as one — that is the whole point
     ///     of the expression being readable back off the definition.
     /// </summary>

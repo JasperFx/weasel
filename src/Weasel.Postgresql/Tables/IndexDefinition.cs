@@ -22,6 +22,11 @@ public partial class IndexDefinition: ITableIndex
     [GeneratedRegex(@"\s+\)")]
     private static partial Regex SpacesCloseParenRegex();
 
+    // weasel#968: a string literal cast to varchar, as PostgreSQL prints coalesce(<varchar column>, ''). Parse
+    // has already squeezed the whitespace out of an index read from the catalog, hence "character\s*varying".
+    [GeneratedRegex(@"('(?:[^']|'')*')::(?:character\s*varying|varchar)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex VarcharCastLiteralRegex();
+
 
     public const string IndexCreationBeginComment = "--WEASEL_INDEX_CREATION_BEGIN";
     public const string IndexCreationEndComment = "--WEASEL_INDEX_CREATION_END";
@@ -1039,6 +1044,13 @@ public partial class IndexDefinition: ITableIndex
         sql = sql.Replace("public.", "", StringComparison.OrdinalIgnoreCase);
         sql = sql.Replace("public.", "");
         sql = sql.Replace($"{schema}.", "");
+
+        // weasel#968: coalesce(<varchar column>, '') comes back from PostgreSQL as
+        // (COALESCE(col, ''::character varying))::text. The outer ::text goes with the other automatic
+        // casts below; the literal's own cast has to go too, or a weighted full text index over a varchar
+        // column reads as changed and is rebuilt at every migration. Only a cast on a quoted literal is
+        // dropped: a varchar cast on a column or an expression can change what is indexed.
+        sql = VarcharCastLiteralRegex().Replace(sql, "$1");
 
         // replace multiple spaces with single space
         sql = WhitespaceRegex().Replace(sql, " ");
