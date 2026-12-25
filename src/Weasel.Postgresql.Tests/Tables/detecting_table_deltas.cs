@@ -866,6 +866,50 @@ public class detecting_table_deltas(): IndexDeltasDetectionContext("deltas", con
         await AssertNoDeltasAfterPatching(table);
     }
 
+    // weasel#966: Marten's Bug_2983 shape, a descending index with TableSpace = "pg_default". PostgreSQL does not print
+    // the clause back for the default tablespace, so the declared one must not read as a difference.
+    [Fact]
+    public async Task no_delta_for_a_descending_index_in_the_pg_default_tablespace()
+    {
+        theTable.ModifyColumn("user_name").AddIndex(i =>
+        {
+            i.SortOrder = SortOrder.Desc;
+            i.TableSpace = "pg_default";
+        });
+
+        await AssertNoDeltasAfterPatching();
+    }
+
+    // weasel#966, over a computed index on a JSON member as Marten writes it
+    [Fact]
+    public async Task no_delta_for_a_descending_computed_index_in_the_pg_default_tablespace()
+    {
+        var table = new Table("deltas.blobs");
+        table.AddColumn<string>("key").AsPrimaryKey();
+        table.AddColumn("data", "jsonb");
+
+        table.Indexes.Add(new IndexDefinition("idx_blobs_data_name")
+        {
+            Columns = new[] { "(data ->> 'Name')" }, SortOrder = SortOrder.Desc, TableSpace = "pg_default"
+        });
+
+        await AssertNoDeltasAfterPatching(table);
+    }
+
+    // weasel#966, the ascending default and a unique index, so the tablespace clause is checked on its own
+    [Fact]
+    public async Task no_delta_for_an_index_in_the_pg_default_tablespace()
+    {
+        theTable.ModifyColumn("user_name").AddIndex(i => i.TableSpace = "pg_default");
+        theTable.ModifyColumn("last_name").AddIndex(i =>
+        {
+            i.IsUnique = true;
+            i.TableSpace = "pg_default";
+        });
+
+        await AssertNoDeltasAfterPatching();
+    }
+
     [Fact]
     public async Task patching_and_detecting_deltas_with_upper_case_chars_in_index_name()
     {

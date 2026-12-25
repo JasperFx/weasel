@@ -84,6 +84,49 @@ public class rolling_back_table_deltas: IntegrationContext
         await AssertRollbackIsSuccessful();
     }
 
+    // weasel#967: the rollback for a dropped index is written from the index read back from the catalog, and
+    // PostgreSQL only takes an expression in an index inside parentheses
+    [Fact]
+    public async Task a_dropped_computed_index_is_put_back()
+    {
+        initial.Indexes.Add(new IndexDefinition("idx_people_data_name") { Columns = new[] { "(data ->> 'Name')" } });
+
+        await AssertRollbackIsSuccessful();
+    }
+
+    // weasel#967, with the expression written the way the catalog prints it and a second, plain column
+    [Fact]
+    public async Task a_dropped_multi_column_computed_index_is_put_back()
+    {
+        initial.Indexes.Add(new IndexDefinition("idx_people_data_name_user")
+        {
+            Columns = new[] { "lower(data ->> 'Name')", "user_name" }
+        });
+
+        await AssertRollbackIsSuccessful();
+    }
+
+    // weasel#967, a gin index with an operator class over a JSON member
+    [Fact]
+    public async Task a_dropped_jsonb_path_ops_index_over_a_json_member_is_put_back()
+    {
+        var index = new IndexDefinition("idx_people_data_roles") { Columns = new[] { "(data -> 'Roles')" } };
+        index.ToGinWithJsonbPathOps();
+        initial.Indexes.Add(index);
+
+        await AssertRollbackIsSuccessful();
+    }
+
+    // weasel#967, an index whose expression changes, so the rollback re-creates the catalog's version of it
+    [Fact]
+    public async Task a_changed_computed_index_is_put_back()
+    {
+        initial.Indexes.Add(new IndexDefinition("idx_people_data") { Columns = new[] { "(data ->> 'Name')" } });
+        configured.Indexes.Add(new IndexDefinition("idx_people_data") { Columns = new[] { "(data ->> 'Other')" } });
+
+        await AssertRollbackIsSuccessful();
+    }
+
     [Fact]
     public async Task changed_ignored_index()
     {

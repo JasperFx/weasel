@@ -22,6 +22,11 @@ public partial class IndexDefinition: ITableIndex
     [GeneratedRegex(@"\s+\)")]
     private static partial Regex SpacesCloseParenRegex();
 
+    // weasel#968: a string literal cast to varchar, as PostgreSQL prints coalesce(<varchar column>, ''). Parse
+    // has already squeezed the whitespace out of an index read from the catalog, hence "character\s*varying".
+    [GeneratedRegex(@"('(?:[^']|'')*')::(?:character\s*varying|varchar)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex VarcharCastLiteralRegex();
+
 
     public const string IndexCreationBeginComment = "--WEASEL_INDEX_CREATION_BEGIN";
     public const string IndexCreationEndComment = "--WEASEL_INDEX_CREATION_END";
@@ -152,6 +157,12 @@ public partial class IndexDefinition: ITableIndex
     ///     Define the columns part of the include clause
     /// </summary>
     public virtual string[]? IncludeColumns { get; set; }
+
+    // weasel#967: the elements of an index read back by Parse that PostgreSQL printed inside parentheses. Parse
+    // strips those for the comparison, but PostgreSQL only takes an expression in an index inside them, so the DDL
+    // written from a parsed index -- the rollback for a dropped or changed index -- has to put them back. The
+    // comparison removes every parenthesis, so this changes no match.
+    private HashSet<string>? _parenthesizedElements;
 
     /// <summary>
     ///     Pattern for surrounding the columns. Use a `?` character
@@ -572,6 +583,9 @@ public partial class IndexDefinition: ITableIndex
                 return SchemaUtils.QuoteName(x);
             }
 
+            if (_parenthesizedElements?.Contains(x) == true && !x.StartsWith('('))
+                return $"({x})";
+
             if (x.StartsWith('(') || x.Contains(' ') || x.Contains('-') || x.Contains('\''))
                 return x;
 
@@ -821,7 +835,16 @@ public partial class IndexDefinition: ITableIndex
                 expression = expression.Substring(1, expression.Length - 2);
             }
 
-            index.Columns = expression.Split(',').Select(canonicizeColumn).ToArray();
+            var elements = expression.Split(',');
+            index.Columns = elements.Select(canonicizeColumn).ToArray();
+
+            for (var i = 0; i < elements.Length; i++)
+            {
+                if (isParenthesized(elements[i].Trim()))
+                {
+                    (index._parenthesizedElements ??= new HashSet<string>()).Add(index.Columns[i]);
+                }
+            }
         }
 
         return index;
@@ -901,6 +924,36 @@ public partial class IndexDefinition: ITableIndex
     {
         rawInput = rawInput.TrimStart('(').TrimEnd(')');
         return rawInput.Split(',').Select(x => x.Trim());
+    }
+
+    // True when the whole element is one pair of parentheses, as PostgreSQL prints an index expression
+    private static bool isParenthesized(string element)
+    {
+        if (element.Length < 2 || element[0] != '(' || element[^1] != ')') return false;
+
+        var depth = 0;
+        var inQuotes = false;
+        for (var i = 0; i < element.Length; i++)
+        {
+            var chr = element[i];
+            if (chr == '\'')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (inQuotes) continue;
+
+            if (chr == '(') depth++;
+            else if (chr == ')')
+            {
+                depth--;
+                // The opening parenthesis closed before the end, as in "(a) + (b)"
+                if (depth == 0 && i < element.Length - 1) return false;
+            }
+        }
+
+        return depth == 0;
     }
 
     private static string canonicizeColumn(string expression)
@@ -1040,6 +1093,13 @@ public partial class IndexDefinition: ITableIndex
         sql = sql.Replace("public.", "");
         sql = sql.Replace($"{schema}.", "");
 
+        // weasel#968: coalesce(<varchar column>, '') comes back from PostgreSQL as
+        // (COALESCE(col, ''::character varying))::text. The outer ::text goes with the other automatic
+        // casts below; the literal's own cast has to go too, or a weighted full text index over a varchar
+        // column reads as changed and is rebuilt at every migration. Only a cast on a quoted literal is
+        // dropped: a varchar cast on a column or an expression can change what is indexed.
+        sql = VarcharCastLiteralRegex().Replace(sql, "$1");
+
         // replace multiple spaces with single space
         sql = WhitespaceRegex().Replace(sql, " ");
         // replace open parenthesis followed by one or more spaces to just open parenthesis
@@ -1070,6 +1130,11 @@ public partial class IndexDefinition: ITableIndex
             .Replace(", ", ",")
             .Trim()
             .TrimEnd(new[] { ';' })
+            // weasel#966: removing a trailing "TABLESPACE pg_default" above leaves "... ) ;", so a space is
+            // still in front of the semicolon once it is gone. PostgreSQL never prints the clause for the
+            // default tablespace, so without this an index declared with TableSpace = "pg_default" read as
+            // changed and was re-created at every migration.
+            .TrimEnd()
             .ToLowerInvariant();
     }
 }
