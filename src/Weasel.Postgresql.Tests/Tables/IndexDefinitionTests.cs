@@ -654,6 +654,24 @@ public class IndexDefinitionTests
         IndexDefinition.CanonicizeDdl(index1, table).ShouldContain("varchar");
     }
 
+    [Theory]
+    [InlineData("(a)::int", "(a)::bigint")]
+    [InlineData("(a)::int", "(a)::interval")]
+    [InlineData("(a)::int8", "(a)::int")]
+    [InlineData("(a)::int", "(a)::int[]")]
+    [InlineData("(a)::varchar(10)", "(a)::varchar(20)")]
+    [InlineData("(a)::timestamp", "(a)::timestamptz")]
+    [InlineData("a = 'x::int'", "a = 'x::integer'")]
+    [InlineData("a = 'character varying'", "a = 'varchar'")]
+    [InlineData("\"x::int\" > 1", "\"x::integer\" > 1")]
+    public void different_predicates_stay_different_when_canonicized(string first, string second)
+    {
+        static string canonicize(string predicate) => IndexDefinition.CanonicizeDdl(
+            $"CREATE INDEX idx_1 ON public.people USING btree (a) WHERE ({predicate});", "public");
+
+        canonicize(first).ShouldNotBe(canonicize(second));
+    }
+
     [Fact]
     public void Bug191_write_index_with_prediction_and_include_columns_is_ordered_properly()
     {
