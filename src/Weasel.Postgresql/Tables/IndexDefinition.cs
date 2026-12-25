@@ -158,6 +158,12 @@ public partial class IndexDefinition: ITableIndex
     /// </summary>
     public virtual string[]? IncludeColumns { get; set; }
 
+    // weasel#967: the elements of an index read back by Parse that PostgreSQL printed inside parentheses. Parse
+    // strips those for the comparison, but PostgreSQL only takes an expression in an index inside them, so the DDL
+    // written from a parsed index -- the rollback for a dropped or changed index -- has to put them back. The
+    // comparison removes every parenthesis, so this changes no match.
+    private HashSet<string>? _parenthesizedElements;
+
     /// <summary>
     ///     Pattern for surrounding the columns. Use a `?` character
     ///     for the location of the columns, like "? jsonb_path_ops"
@@ -577,6 +583,9 @@ public partial class IndexDefinition: ITableIndex
                 return SchemaUtils.QuoteName(x);
             }
 
+            if (_parenthesizedElements?.Contains(x) == true && !x.StartsWith('('))
+                return $"({x})";
+
             if (x.StartsWith('(') || x.Contains(' ') || x.Contains('-') || x.Contains('\''))
                 return x;
 
@@ -826,7 +835,16 @@ public partial class IndexDefinition: ITableIndex
                 expression = expression.Substring(1, expression.Length - 2);
             }
 
-            index.Columns = expression.Split(',').Select(canonicizeColumn).ToArray();
+            var elements = expression.Split(',');
+            index.Columns = elements.Select(canonicizeColumn).ToArray();
+
+            for (var i = 0; i < elements.Length; i++)
+            {
+                if (isParenthesized(elements[i].Trim()))
+                {
+                    (index._parenthesizedElements ??= new HashSet<string>()).Add(index.Columns[i]);
+                }
+            }
         }
 
         return index;
@@ -906,6 +924,36 @@ public partial class IndexDefinition: ITableIndex
     {
         rawInput = rawInput.TrimStart('(').TrimEnd(')');
         return rawInput.Split(',').Select(x => x.Trim());
+    }
+
+    // True when the whole element is one pair of parentheses, as PostgreSQL prints an index expression
+    private static bool isParenthesized(string element)
+    {
+        if (element.Length < 2 || element[0] != '(' || element[^1] != ')') return false;
+
+        var depth = 0;
+        var inQuotes = false;
+        for (var i = 0; i < element.Length; i++)
+        {
+            var chr = element[i];
+            if (chr == '\'')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (inQuotes) continue;
+
+            if (chr == '(') depth++;
+            else if (chr == ')')
+            {
+                depth--;
+                // The opening parenthesis closed before the end, as in "(a) + (b)"
+                if (depth == 0 && i < element.Length - 1) return false;
+            }
+        }
+
+        return depth == 0;
     }
 
     private static string canonicizeColumn(string expression)

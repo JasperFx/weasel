@@ -420,6 +420,19 @@ public class IndexDefinitionTests
     }
 
     [Fact]
+    public void a_parsed_expression_index_writes_its_expression_in_parentheses()
+    {
+        // weasel#967: the rollback for a dropped index is written from the parsed index, and PostgreSQL only takes
+        // an expression in an index inside parentheses
+        var table = new Table("people");
+        var index = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.people USING btree ((data ->> 'Name'::text), lower(user_name), user_name)");
+
+        index.ToDDL(table).ShouldBe(
+            "CREATE INDEX idx_1 ON public.people USING btree ((data ->> 'Name'), lower(user_name), user_name);");
+    }
+
+    [Fact]
     public void ensure_tablespace_is_handled_properly()
     {
         var table = new Table("mt_doc_user");
