@@ -117,6 +117,19 @@ public class rolling_back_table_deltas: IntegrationContext
         await AssertRollbackIsSuccessful();
     }
 
+    // marten#6480: the rollback for a dropped CAST index, as Marten configures a computed index, writes the CAST
+    // without another pair of parentheses around it, and PostgreSQL still takes it
+    [Fact]
+    public async Task a_dropped_cast_index_is_put_back()
+    {
+        initial.Indexes.Add(new IndexDefinition("idx_people_data_color")
+        {
+            Columns = new[] { "id", "CAST(data ->> 'Color' as integer)" }
+        });
+
+        await AssertRollbackIsSuccessful();
+    }
+
     // weasel#967, an index whose expression changes, so the rollback re-creates the catalog's version of it
     [Fact]
     public async Task a_changed_computed_index_is_put_back()

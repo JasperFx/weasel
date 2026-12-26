@@ -375,6 +375,53 @@ public class detecting_table_deltas(): IndexDeltasDetectionContext("deltas", con
         await AssertNoDeltasAfterPatching();
     }
 
+    // marten#6480: an index read back from the database writes the same DDL as the configured one it was made
+    // from. Marten's computed indexes are CAST(... as ...) elements, and Marten asserts this DDL exactly.
+    [Fact]
+    public async Task a_cast_index_read_back_from_the_database_writes_the_configured_ddl()
+    {
+        theTable.Indexes.Add(new IndexDefinition("idx_people_data_color")
+        {
+            Columns = ["user_name", "CAST(data ->> 'Color' as integer)"]
+        });
+        theTable.Indexes.Add(new IndexDefinition("idx_people_data_user_flag")
+        {
+            Columns = ["CAST(data ->> 'UserId' as uuid)", "CAST(data ->> 'Flag' as boolean)"]
+        });
+
+        await CreateSchemaObjectInDatabase(theTable);
+
+        var existing = await theTable.FetchExistingAsync(theConnection);
+
+        foreach (var configured in theTable.Indexes)
+        {
+            existing!.IndexFor(configured.Name)!.ToDDL(theTable).ShouldBe(configured.ToDDL(theTable));
+        }
+
+        var delta = await theTable.FindDeltaAsync(theConnection);
+        delta.HasChanges().ShouldBeFalse();
+    }
+
+    // marten#6480: an index created from the DDL Weasel 10.5.2 and 10.5.3 wrote, with an extra pair of parentheses
+    // around the CAST, matches the configured index, so nothing is re-created
+    [Fact]
+    public async Task a_cast_index_created_with_extra_parentheses_matches_the_configured_index()
+    {
+        theTable.Indexes.Add(new IndexDefinition("idx_people_data_color")
+        {
+            Columns = ["user_name", "CAST(data ->> 'Color' as integer)"]
+        });
+
+        await CreateSchemaObjectInDatabase(theTable);
+
+        await theConnection.CreateCommand(
+                "DROP INDEX deltas.idx_people_data_color; CREATE INDEX idx_people_data_color ON deltas.people USING btree (user_name, ((CAST(data ->> 'Color' as integer))));")
+            .ExecuteNonQueryAsync();
+
+        var delta = await theTable.FindDeltaAsync(theConnection);
+        delta.HasChanges().ShouldBeFalse();
+    }
+
     [Fact]
     public async Task changing_the_type_of_a_cast_in_a_predicate_is_an_update()
     {

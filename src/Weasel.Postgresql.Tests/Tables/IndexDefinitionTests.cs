@@ -432,6 +432,24 @@ public class IndexDefinitionTests
             "CREATE INDEX idx_1 ON public.people USING btree ((data ->> 'Name'), lower(user_name), user_name);");
     }
 
+    [Theory]
+    [InlineData("((((data ->> 'StringList'::text))::jsonb))", "(CAST(data ->> 'StringList' as jsonb))")]
+    [InlineData("((((data ->> 'UserId'::text))::uuid), (((data ->> 'Flag'::text))::boolean))",
+        "(CAST(data ->> 'UserId' as uuid), CAST(data ->> 'Flag' as boolean))")]
+    [InlineData("(tenant_id, (((data ->> 'Color'::text))::integer))", "(tenant_id, CAST(data ->> 'Color' as integer))")]
+    [InlineData("((((data ->> 'Color'::text))::integer), (data ->> 'Name'::text))",
+        "(CAST(data ->> 'Color' as integer), (data ->> 'Name'))")]
+    public void a_parsed_cast_index_writes_its_cast_without_another_pair_of_parentheses(string elements, string expected)
+    {
+        // Marten's computed indexes are configured as CAST(... as ...) and PostgreSQL prints them back as
+        // (...)::type inside parentheses. Parse turns that back into the CAST, a function call that PostgreSQL takes
+        // as an index element on its own, so weasel#967 must not wrap it in another pair (marten#6480)
+        var table = new Table("mt_doc_target");
+        var index = IndexDefinition.Parse($"CREATE INDEX idx_1 ON public.mt_doc_target USING btree {elements}");
+
+        index.ToDDL(table).ShouldBe($"CREATE INDEX idx_1 ON public.mt_doc_target USING btree {expected};");
+    }
+
     [Fact]
     public void ensure_tablespace_is_handled_properly()
     {

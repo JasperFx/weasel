@@ -583,7 +583,10 @@ public partial class IndexDefinition: ITableIndex
                 return SchemaUtils.QuoteName(x);
             }
 
-            if (_parenthesizedElements?.Contains(x) == true && !x.StartsWith('('))
+            // A function call -- the CAST(... as ...) that Parse turns PostgreSQL's (...)::type into among them --
+            // is an index element on its own, so it is written bare, as it was before weasel#967. Only an
+            // expression that is not one, like data ->> 'Name', needs the parentheses put back.
+            if (_parenthesizedElements?.Contains(x) == true && !x.StartsWith('(') && !isFunctionCall(x))
                 return $"({x})";
 
             if (x.StartsWith('(') || x.Contains(' ') || x.Contains('-') || x.Contains('\''))
@@ -962,6 +965,26 @@ public partial class IndexDefinition: ITableIndex
         }
 
         return depth == 0;
+    }
+
+    // True when the whole element is one function call, like CAST(data ->> 'Name' as integer) or
+    // lower(user_name): a name, then one pair of parentheses that runs to the end. PostgreSQL takes such an element
+    // in an index without parentheses around it. ROW(...), ARRAY(...) and EXISTS(...) look like one but are not.
+    private static bool isFunctionCall(string element)
+    {
+        var open = element.IndexOf('(');
+        if (open <= 0) return false;
+
+        var name = element.Substring(0, open);
+        if (!name.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '.')) return false;
+        if (name.Equals("ROW", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ARRAY", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("EXISTS", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return isParenthesized(element.Substring(open));
     }
 
     private static string canonicizeColumn(string expression)
