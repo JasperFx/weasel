@@ -333,6 +333,65 @@ public class detecting_table_deltas(): IndexDeltasDetectionContext("deltas", con
         delta.Indexes.Matched.Count.ShouldBe(1);
     }
 
+    // PostgreSQL prints its own name for each of these types back
+    [Theory]
+    [InlineData("(data ->> 'number')::int > 10")]
+    [InlineData("(data ->> 'number')::INT > 10")]
+    [InlineData("(data ->> 'number')::int4 > 10")]
+    [InlineData("(data ->> 'number')::int8 > 10")]
+    [InlineData("(data ->> 'number')::int2 > 10")]
+    [InlineData("(data ->> 'flag')::bool")]
+    [InlineData("(data ->> 'flag')::bool = true")]
+    [InlineData("(data ->> 'number')::float8 is not null")]
+    [InlineData("(data ->> 'number')::float4 is not null")]
+    [InlineData("(data ->> 'number')::decimal is not null")]
+    [InlineData("(data ->> 'number')::decimal(10) is not null")]
+    [InlineData("(data ->> 'number')::decimal(10,2) is not null")]
+    [InlineData("greatest((data ->> 'number')::decimal(10), 1.5::decimal(10)) is not null")]
+    [InlineData("(data ->> 'number') :: int > 10")]
+    [InlineData("(data ->> 'name')::varchar (20) is not null")]
+    [InlineData("(data ->> 'name')::varchar is not null")]
+    [InlineData("(data ->> 'name')::varchar(20) is not null")]
+    [InlineData("created_datetime_offset > 'infinity'::timestamptz")]
+    [InlineData("created_datetime_offset::timestamptz(3) is not null")]
+    [InlineData("'12:00:00+00'::timetz is not null")]
+    [InlineData("'12:00:00+00'::timetz(3) is not null")]
+    [InlineData("array_int = '{1,2}'::int[]")]
+    [InlineData("'{a}'::varchar(20)[] is not null")]
+    public async Task no_delta_for_a_predicate_with_a_type_alias(string predicate)
+    {
+        theTable.ModifyColumn("user_name").AddIndex(i => i.Predicate = predicate);
+
+        await AssertNoDeltasAfterPatching();
+    }
+
+    [Theory]
+    [InlineData("CAST(data ->> 'number' as int)")]
+    [InlineData("CAST(data ->> 'number' as decimal(10,2))")]
+    public async Task no_delta_for_an_index_column_cast_to_a_type_alias(string column)
+    {
+        theTable.ModifyColumn("data").AddIndex(i => i.Columns = [column]);
+
+        await AssertNoDeltasAfterPatching();
+    }
+
+    [Fact]
+    public async Task changing_the_type_of_a_cast_in_a_predicate_is_an_update()
+    {
+        IndexDefinition index = null!;
+        theTable.ModifyColumn("user_name").AddIndex(i =>
+        {
+            i.Predicate = "(data ->> 'number')::int > 10";
+            index = i;
+        });
+        await AssertNoDeltasAfterPatching();
+
+        index.Predicate = "(data ->> 'number')::bigint > 10";
+
+        await AssertIndexUpdate(index.Name);
+        await AssertNoDeltasAfterPatching();
+    }
+
     public static IEnumerable<object[]> IndexTestData()
     {
         foreach (var (description, action) in IndexConfigs())

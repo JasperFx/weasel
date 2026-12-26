@@ -767,6 +767,14 @@ public partial class IndexDefinition: ITableIndex
 
                 case "WHERE":
                     var predicate = tokens.Dequeue();
+
+                    // PostgreSQL prints a predicate that is only a cast as (...)::boolean, and the
+                    // tokenizer ends a token at the closing parenthesis
+                    while (tokens.Any() && tokens.Peek().StartsWith("::"))
+                    {
+                        predicate += tokens.Dequeue();
+                    }
+
                     index.Predicate = predicate;
                     break;
 
@@ -1106,6 +1114,8 @@ public partial class IndexDefinition: ITableIndex
         sql = OpenParenSpacesRegex().Replace(sql, "(");
         // replace one or more spaces followed by closed parenthesis to closed parenthesis
         sql = SpacesCloseParenRegex().Replace(sql, ")");
+        // before the parentheses go, since numeric(10,2) needs them
+        sql = CastTypeAliases.Normalize(sql);
         return sql.Replace("\"\"", "\"")
             .Replace("!=", "<>")
             .Replace("(", "")
@@ -1125,8 +1135,6 @@ public partial class IndexDefinition: ITableIndex
             .Replace(" -> ", "->")
             .Replace(IndexCreationBeginComment, "")
             .Replace(IndexCreationEndComment, "")
-            .Replace("as decimal", "as numeric")
-            .Replace("character varying", "varchar")
             .Replace(", ", ",")
             .Trim()
             .TrimEnd(new[] { ';' })
