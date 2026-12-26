@@ -390,6 +390,49 @@ public class IndexDefinitionTests
     }
 
     [Fact]
+    public void a_varchar_cast_on_a_string_literal_is_not_a_difference()
+    {
+        // weasel#968: what PostgreSQL prints for coalesce(<varchar column>, '')
+        var table = new Table("mt_doc_user");
+        var actual = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.mt_doc_user USING gin (setweight(to_tsvector('english'::regconfig, (COALESCE(name, ''::character varying))::text), 'A'::\"char\"))");
+
+        var expected = new IndexDefinition("idx_1")
+        {
+            Columns = new[] { "setweight(to_tsvector('english', coalesce(name, '')), 'A')" },
+            Method = IndexMethod.gin
+        };
+
+        IndexDefinition.CanonicizeDdl(actual, table).ShouldBe(IndexDefinition.CanonicizeDdl(expected, table));
+    }
+
+    [Fact]
+    public void a_varchar_cast_on_a_column_is_still_a_difference()
+    {
+        // weasel#968 drops the cast on a quoted literal only: on a column it changes what is indexed
+        var table = new Table("mt_doc_user");
+        var cast = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.mt_doc_user USING btree (((data ->> 'Name'::text))::character varying)");
+        var plain = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.mt_doc_user USING btree ((data ->> 'Name'::text))");
+
+        IndexDefinition.CanonicizeDdl(cast, table).ShouldNotBe(IndexDefinition.CanonicizeDdl(plain, table));
+    }
+
+    [Fact]
+    public void a_parsed_expression_index_writes_its_expression_in_parentheses()
+    {
+        // weasel#967: the rollback for a dropped index is written from the parsed index, and PostgreSQL only takes
+        // an expression in an index inside parentheses
+        var table = new Table("people");
+        var index = IndexDefinition.Parse(
+            "CREATE INDEX idx_1 ON public.people USING btree ((data ->> 'Name'::text), lower(user_name), user_name)");
+
+        index.ToDDL(table).ShouldBe(
+            "CREATE INDEX idx_1 ON public.people USING btree ((data ->> 'Name'), lower(user_name), user_name);");
+    }
+
+    [Fact]
     public void ensure_tablespace_is_handled_properly()
     {
         var table = new Table("mt_doc_user");
@@ -402,6 +445,21 @@ public class IndexDefinitionTests
         index2.TableSpace = "pg_default";
 
         IndexDefinition.CanonicizeDdl(index1, table).ShouldBe(IndexDefinition.CanonicizeDdl(index2, table));
+    }
+
+    [Fact]
+    public void the_pg_default_tablespace_matches_the_catalog_form_without_the_clause()
+    {
+        // weasel#966: PostgreSQL never prints TABLESPACE for the default tablespace
+        var table = new Table("mt_doc_user");
+        var actual = IndexDefinition.Parse("CREATE INDEX idx_1 ON public.mt_doc_user USING btree (user_name DESC)");
+
+        var expected = new IndexDefinition("idx_1")
+        {
+            Columns = new[] { "user_name" }, SortOrder = SortOrder.Desc, TableSpace = "pg_default"
+        };
+
+        IndexDefinition.CanonicizeDdl(expected, table).ShouldBe(IndexDefinition.CanonicizeDdl(actual, table));
     }
 
     [Fact]
