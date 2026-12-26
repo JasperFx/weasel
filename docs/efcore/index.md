@@ -6,6 +6,8 @@ The `Weasel.EntityFrameworkCore` NuGet package bridges Entity Framework Core's `
 For a tour of the recent EF Core improvements — schema parity, EF Core migration generation, and the schema-mapping customization hook — see the blog post [Weasel Grows Up on EF Core](/blog/efcore-9.18).
 :::
 
+See [Clone, docker compose up, Go: Friction-Free EF Core Integration Testing with Weasel and Wolverine](https://jasperfx.net/news/friction-free-ef-core-integration-testing) for a worked example.
+
 ## Installation
 
 ```bash

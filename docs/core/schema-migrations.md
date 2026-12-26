@@ -2,6 +2,8 @@
 
 Weasel's migration system detects differences between your configured schema objects and the actual state of a live database, then generates and optionally applies the DDL needed to bring the database in line. The process is fully automated and works across all supported providers.
 
+[Clone n' Go with Stateful Resources and Weasel](https://jasperfx.net/news/stateful-resources-and-database-migrations) shows how the Critter Stack tools use this engine.
+
 ## Migration Flow
 
 ```mermaid

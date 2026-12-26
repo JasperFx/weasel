@@ -18,7 +18,7 @@ Once you've migrated, the [Provider Trait Matrix](/core/provider-trait-matrix) i
 | `SchemaObjectDelta<T>.WriteRestorationOfPreviousState` is now `virtual` | Subclasses that need the no-op-on-null-Actual semantic override it |
 | SQL Server `TableColumn` casing now preserved | Schema regenerates on next migration; no caller change |
 | SQLite composite primary keys emit as table-level constraint | DDL change only; no caller change |
-| `IsAotCompatible=true` on all Weasel assemblies | Consumers can publish AOT (see [Publishing AOT](https://jasperfx.github.io/jasperfx/codegen/aot)) |
+| `IsAotCompatible=true` on all Weasel assemblies | Consumers can publish AOT (see [Publishing AOT](https://shared-libs.jasperfx.net/codegen/aot)) |
 
 ## Foundation pin bumps
 
@@ -225,7 +225,7 @@ If you have third-party code that subclasses a provider's `Table`, the prototype
 
 [jasperfx#213](https://github.com/JasperFx/jasperfx/issues/213) AOT pillar. All five Weasel provider assemblies plus `Weasel.Core` and `Weasel.CommandLine` set `IsAotCompatible=true` in 9.0. Reflective surfaces are annotated where the runtime contract is sound (`CommandBuilderBase.AddParameters` carries `[DynamicallyAccessedMembers(PublicProperties)]` on the `parameters` argument, for example) and `[RequiresDynamicCode]` is applied where the runtime requirement is genuine (the CLI `AssertCommand` uses `Spectre.Console.AnsiConsole.WriteException`, which needs dynamic code for its exception formatter).
 
-For the end-to-end "how do I publish AOT against the Critter Stack" walkthrough — recommended csproj flags, `WarningsAsErrors=IL*` setup, smoke-test pattern — see the [Publishing AOT with JasperFx](https://jasperfx.github.io/jasperfx/codegen/aot) guide. The guide is written for the whole Critter Stack; per-package status (Weasel, JasperFx, JasperFx.Events, Marten, Polecat, Wolverine) is in the table at the end.
+For the end-to-end "how do I publish AOT against the Critter Stack" walkthrough — recommended csproj flags, `WarningsAsErrors=IL*` setup, smoke-test pattern — see the [Publishing AOT with JasperFx](https://shared-libs.jasperfx.net/codegen/aot) guide. The guide is written for the whole Critter Stack; per-package status (Weasel, JasperFx, JasperFx.Events, Marten, Polecat, Wolverine) is in the table at the end.
 
 ## Dependency lockstep
 
@@ -243,5 +243,5 @@ Mixing major versions across products is unsupported in this wave (the dedup wor
 - [Weasel 9.0 audit + refactor (#270)](https://github.com/JasperFx/weasel/issues/270)
 - [Provider Trait Matrix](/core/provider-trait-matrix)
 - [Marten 8 → 9 migration guide](https://martendb.io/migration-guide)
-- [Polecat 3 → 4 migration guide](https://jasperfx.github.io/polecat/migration-guide)
+- [Polecat 3 → 4 migration guide](https://polecat.jasperfx.net/migration-guide)
 - [JasperFx 2.0 master plan](https://github.com/JasperFx/jasperfx/issues/215)
