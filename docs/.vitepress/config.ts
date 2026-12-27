@@ -31,7 +31,8 @@ export default defineConfig({
           items: [
             { text: 'NuGet Packages', link: 'https://www.nuget.org/profiles/jeremydmiller' },
             { text: 'GitHub', link: 'https://github.com/JasperFx/weasel' },
-            { text: 'JasperFx Software', link: 'https://jasperfx.net' }
+            { text: 'JasperFx Software', link: 'https://jasperfx.net' },
+            { text: 'Support Plans', link: 'https://jasperfx.net/support-plans/' }
           ]
         }
       ],

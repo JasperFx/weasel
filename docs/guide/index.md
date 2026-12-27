@@ -2,6 +2,8 @@
 
 Weasel is a set of .NET libraries for database schema management and ADO.NET helpers. It gives you a programmatic API for defining database objects like tables, indexes, foreign keys, sequences, and functions, then handles the heavy lifting of detecting differences between your code-defined schema and the actual database, generating DDL, and applying migrations.
 
+For the story behind it, see [Meet Weasel: The Schema Engine Powering the Whole Critter Stack](https://jasperfx.net/news/meet-weasel-critter-stack-schema-engine).
+
 ## Origin and the Critter Stack
 
 Weasel was extracted from the [Marten](https://martendb.io) project during its V4 development cycle. What started as Marten's internal schema management layer is now a standalone, general-purpose library and a foundational part of the **Critter Stack** -- the family of .NET libraries that includes [Marten](https://martendb.io), [Wolverine](https://wolverinefx.net), [Polecat](https://polecat.jasperfx.net), and [Fisher](https://fisher.jasperfx.net). Every table those tools create, from a Marten document table to Wolverine's inbox and outbox to a Polecat event stream table, is defined as a Weasel schema object and migrated by Weasel. The [CritterWatch](https://critterwatch.jasperfx.net) console manages its own database the same way.
@@ -51,3 +53,7 @@ All provider packages automatically reference `Weasel.Core`, so you only need to
 - [Quick Start](/guide/quickstart) -- Define and migrate your first table in minutes
 - [Choosing a Schema Management Approach](/guide/schema-management) -- Runtime migration, startup setup, deployment commands, or DBA-reviewed scripts
 - [Command Line Tools](/cli/) -- `db-apply`, `db-assert`, `db-patch`, `db-dump`, `db-list`, and how they relate to `resources`
+
+## Getting Help
+
+File issues on the [GitHub issue tracker](https://github.com/JasperFx/weasel/issues). JasperFx Software also offers [support plans](https://jasperfx.net/support-plans/) for Marten, Wolverine, Polecat, Fisher and related libraries.

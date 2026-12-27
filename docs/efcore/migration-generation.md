@@ -2,6 +2,8 @@
 
 Weasel can generate **EF Core migration files from its own schema model** — the reverse direction of [table mapping](/efcore/table-mapping). Instead of Weasel applying schema changes itself (`db-patch` / `db-apply`), it emits standard, compilable EF Core migration artifacts that your team applies with the tools it already knows: `dotnet ef database update`, idempotent SQL scripts, and migration bundles.
 
+[Generate EF Core Migrations From Your Real Database Schema with Weasel](https://jasperfx.net/news/generate-ef-core-migrations-with-weasel) introduces the feature.
+
 ## When to use which flow
 
 | | Weasel-native (`db-patch` / `db-apply`) | EF migration generation (`db-ef-migration`) |
