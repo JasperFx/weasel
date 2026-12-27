@@ -375,6 +375,41 @@ alter table public.days alter column value type date using value::date;
 The existing values must be dates PostgreSQL can read, such as the `yyyy-MM-dd` text the Critter Stack writes for
 a `DateOnly`. Every other column type change renders as before.
 
+### How an index's expressions are compared
+
+PostgreSQL does not give an index back the way it was declared. It prints its own name for every type and adds
+casts of its own. Weasel writes both the declared index and the one read from the database in one form before it
+compares them, so none of these differences makes an index read as changed and get rebuilt at every migration:
+
+| Declared | PostgreSQL prints | Since |
+|----------|-------------------|-------|
+| `::int`, `::int8`, `::bool`, `::decimal` | `::integer`, `::bigint`, `::boolean`, `::numeric` | 10.5 |
+| `::Integer` | `::integer` | 10.6 |
+| `::timestamp`, `::time` | `::timestamp without time zone`, `::time without time zone` | 10.6 |
+| `::float`, `::float(10)` | `::double precision`, `::real` | 10.6 |
+| `::char(3)`, `::char` | `::character(3)`, `::character(1)` | 10.6 |
+| `float_col > 1` | `float_col > (1)::double precision` | 10.6 |
+| `CAST(data ->> 'n' AS int)`, in a predicate or a column | `((data ->> 'n'::text))::integer` | 10.6.1 |
+| `((data ->> 'n')::int)` as an index column | `((data ->> 'n'::text))::integer` | 10.6.1 |
+| `float_col > -1` | `float_col > ('-1'::integer)::double precision` | 10.6.1 |
+| `float_col > 1e3` | `float_col > ('1000'::numeric)::double precision` | 10.6.1 |
+| `ts_col > '2020-01-01'::timestamp` | `ts_col > '2020-01-01 00:00:00'::timestamp without time zone` | 10.6.1 |
+| `time_col > '10:30'::time` | `time_col > '10:30:00'::time without time zone` | 10.6.1 |
+
+A real change still reads as one: a different length, precision or type in a cast, or a different number, date or
+time in a literal. A number's type counts as part of it, as it does for PostgreSQL: `1e3` is a `numeric` and `1000`
+is an `integer`, so changing one to the other is an update.
+
+Some literals are still compared as written, because Weasel cannot tell what PostgreSQL will print for them:
+
+- a `timestamptz` or `timetz` literal, which PostgreSQL prints in the time zone of the session;
+- a date or time literal that is not in ISO form (`'01/02/2020'::timestamp`);
+- a literal with no cast compared with a timestamp column (`ts_col > '2020-01-01'`), which PostgreSQL prints with
+  a cast to the column's type;
+- a negative number written with a space after the sign (`> - 1`).
+
+Write those the way PostgreSQL prints them, or with an explicit cast in ISO form, if an index keeps being rebuilt.
+
 ## Generating DDL
 
 <!-- snippet: sample_pg_table_generate_ddl -->
