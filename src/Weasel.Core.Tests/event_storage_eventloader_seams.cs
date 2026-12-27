@@ -280,6 +280,8 @@ public class event_storage_eventloader_seams
 
     private sealed class TestRowReader(EventRegistry registry): EventRowReaderBase(registry)
     {
+        public EventRow Row(DbDataReader reader) => ReadRow(reader);
+
         protected override EventRow ReadRow(DbDataReader reader) => new()
         {
             Sequence = reader.GetInt64(0),
@@ -387,6 +389,156 @@ public class event_storage_eventloader_seams
 
         EventLoaderBase.Classify(ex).ShouldBe(ShardFailureCategory.EventSerialization);
     }
+
+    /// <summary>
+    /// Resolves by the stored alias first, as Marten and Polecat do: a type moved to another namespace
+    /// keeps its alias, and its old CLR type, still loaded, would otherwise win through dotnet_type.
+    /// </summary>
+    private sealed class AliasFirstRowReader(EventRegistry registry): EventRowReaderBase(registry)
+    {
+        private readonly TestRowReader _inner = new(registry);
+
+        protected override EventRow ReadRow(DbDataReader reader) => _inner.Row(reader);
+        protected override IUpcastPayload CreateUpcastPayload(EventRow row) => new JsonPayload(row.Json!);
+        protected override object DeserializeData(Type eventType, EventRow row)
+            => JsonSerializer.Deserialize(row.Json!, eventType)!;
+
+        protected override IEventType? ResolveEventMapping(in EventRow row)
+            => row.EventTypeName == nameof(OrderPlaced) ? Registry.EventMappingFor(typeof(OrderPlaced)) : base.ResolveEventMapping(row);
+    }
+
+    /// <summary>
+    /// Leaves the body on the reader and reads it in the reader overload, as a store reading binary
+    /// bodies into a pooled buffer does. The "body" here is the JSON column, read off the reader.
+    /// </summary>
+    private sealed class BodyOnReaderRowReader(EventRegistry registry, bool overridesReaderOverload)
+        : EventRowReaderBase(registry)
+    {
+        private readonly TestRowReader _inner = new(registry);
+
+        public int ReaderOverloadCalls { get; private set; }
+
+        protected override EventRow ReadRow(DbDataReader reader)
+            => _inner.Row(reader) with { BinaryDataOnReader = true };
+
+        protected override IUpcastPayload CreateUpcastPayload(EventRow row) => new JsonPayload(row.Json!);
+
+        protected override object DeserializeData(Type eventType, EventRow row)
+            => throw new InvalidOperationException("The reader overload should have been called.");
+
+        protected override object DeserializeData(Type eventType, EventRow row, DbDataReader reader)
+        {
+            if (!overridesReaderOverload) return base.DeserializeData(eventType, row, reader);
+
+            ReaderOverloadCalls++;
+            row.BinaryData.ShouldBeNull();
+            return JsonSerializer.Deserialize(reader.GetString(4), eventType)!;
+        }
+    }
+
+    private sealed class ThrowingRowReader(EventRegistry registry, Exception failure): EventRowReaderBase(registry)
+    {
+        protected override EventRow ReadRow(DbDataReader reader) => throw failure;
+        protected override IUpcastPayload CreateUpcastPayload(EventRow row) => throw new NotSupportedException();
+        protected override object DeserializeData(Type eventType, EventRow row) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task a_store_can_resolve_by_the_stored_alias_before_the_dotnet_type()
+    {
+        // The row's dotnet_type still resolves, to the old type; the alias names the current one.
+        const string json = """{"Sku":"abc","Quantity":2}""";
+        var oldType = typeof(OrderPlacedV1).AssemblyQualifiedName;
+
+        var byDefault = await WithRowAsync(nameof(OrderPlaced), oldType, json,
+            r => new TestRowReader(new NameRegistry()).ReadAsync(r, CancellationToken.None).AsTask());
+        var byAlias = await WithRowAsync(nameof(OrderPlaced), oldType, json,
+            r => new AliasFirstRowReader(new NameRegistry()).ReadAsync(r, CancellationToken.None).AsTask());
+        var byAliasSync = await WithRowAsync(nameof(OrderPlaced), oldType, json,
+            r => Task.FromResult(new AliasFirstRowReader(new NameRegistry()).Read(r)));
+
+        // The default is unchanged: the stored .NET type name alone.
+        byDefault!.Data.ShouldBe(new OrderPlacedV1("abc"));
+
+        byAlias!.Data.ShouldBe(new OrderPlaced("abc", 2));
+        byAliasSync!.Data.ShouldBe(new OrderPlaced("abc", 2));
+    }
+
+    [Fact]
+    public async Task a_row_can_leave_its_binary_body_on_the_reader()
+    {
+        var reader = new BodyOnReaderRowReader(new NameRegistry(), overridesReaderOverload: true);
+
+        var asyncEvent = await WithRowAsync(nameof(OrderPlaced), typeof(OrderPlaced).AssemblyQualifiedName,
+            """{"Sku":"abc","Quantity":2}""", r => reader.ReadAsync(r, CancellationToken.None).AsTask());
+        var syncEvent = await WithRowAsync(nameof(OrderPlaced), typeof(OrderPlaced).AssemblyQualifiedName,
+            """{"Sku":"abc","Quantity":2}""", r => Task.FromResult(reader.Read(r)));
+
+        asyncEvent!.Data.ShouldBe(new OrderPlaced("abc", 2));
+        syncEvent!.Data.ShouldBe(new OrderPlaced("abc", 2));
+        reader.ReaderOverloadCalls.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task a_binary_body_left_on_the_reader_is_not_upcast()
+    {
+        // Only a JSON body can be upcast, whether or not a binary one was copied out of the reader.
+        var reader = new BodyOnReaderRowReader(RegistryWithUpcaster(), overridesReaderOverload: true);
+
+        var @event = await WithRowAsync("order_placed_v1", typeof(OrderPlacedV1).AssemblyQualifiedName,
+            """{"Sku":"old"}""", r => reader.ReadAsync(r, CancellationToken.None).AsTask());
+
+        @event!.Data.ShouldBe(new OrderPlacedV1("old"));
+        reader.ReaderOverloadCalls.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task a_body_left_on_the_reader_with_nothing_to_read_it_is_a_store_mistake_not_an_unreadable_event()
+    {
+        // Reported as EventDeserializationFailureException, a shard configured to skip serialization
+        // errors would skip every binary event without a word.
+        var reader = new BodyOnReaderRowReader(new NameRegistry(), overridesReaderOverload: false);
+
+        var asyncFailure = await Should.ThrowAsync<InvalidOperationException>(() => WithRowAsync(nameof(OrderPlaced),
+            typeof(OrderPlaced).AssemblyQualifiedName, "{}", r => reader.ReadAsync(r, CancellationToken.None).AsTask()));
+        var syncFailure = await Should.ThrowAsync<InvalidOperationException>(() => WithRowAsync(nameof(OrderPlaced),
+            typeof(OrderPlaced).AssemblyQualifiedName, "{}", r => Task.FromResult(reader.Read(r))));
+
+        asyncFailure.ShouldNotBeOfType<EventDeserializationFailureException>();
+        asyncFailure.Message.ShouldContain(nameof(EventRow.BinaryDataOnReader));
+        syncFailure.ShouldNotBeOfType<EventDeserializationFailureException>();
+    }
+
+    // CA2012: these two inspect the ValueTask's state, then consume it exactly once.
+#pragma warning disable CA2012
+    [Fact]
+    public async Task a_row_with_no_upcast_completes_without_awaiting()
+    {
+        var pending = await WithRowAsync(nameof(OrderPlaced), typeof(OrderPlaced).AssemblyQualifiedName,
+            """{"Sku":"abc","Quantity":2}""",
+            r => Task.FromResult(new TestRowReader(new NameRegistry()).ReadAsync(r, CancellationToken.None)));
+
+        pending.IsCompletedSuccessfully.ShouldBeTrue();
+        (await pending)!.Data.ShouldBe(new OrderPlaced("abc", 2));
+    }
+
+    [Fact]
+    public async Task a_failure_reading_the_row_surfaces_through_the_task_not_the_call()
+    {
+        var faulted = await WithRowAsync(nameof(OrderPlaced), null, "{}",
+            r => Task.FromResult(new ThrowingRowReader(new NameRegistry(), new FormatException("bad row"))
+                .ReadAsync(r, CancellationToken.None)));
+        faulted.IsFaulted.ShouldBeTrue();
+        await Should.ThrowAsync<FormatException>(() => faulted.AsTask());
+
+        // An OperationCanceledException cancels the task rather than faulting it, as an async method's does.
+        var canceled = await WithRowAsync(nameof(OrderPlaced), null, "{}",
+            r => Task.FromResult(new ThrowingRowReader(new NameRegistry(), new OperationCanceledException())
+                .ReadAsync(r, CancellationToken.None)));
+        canceled.IsCanceled.ShouldBeTrue();
+    }
+
+#pragma warning restore CA2012
 
     // ------------------------------------------------------------------------------------------
     // PerEventQuickAppendOperationBase
