@@ -1137,6 +1137,9 @@ public partial class IndexDefinition: ITableIndex
         sql = OpenParenSpacesRegex().Replace(sql, "(");
         // replace one or more spaces followed by closed parenthesis to closed parenthesis
         sql = SpacesCloseParenRegex().Replace(sql, ")");
+        // weasel#973: PostgreSQL prints a CAST(... as ...) back as (...)::type, in a predicate and in an index
+        // column, so a declared CAST and a declared :: cast compare as the same thing
+        sql = CastTypeAliases.RewriteCastCalls(sql);
         // before the parentheses go, since numeric(10,2) needs them
         sql = CastTypeAliases.Normalize(sql);
         return sql.Replace("\"\"", "\"")
