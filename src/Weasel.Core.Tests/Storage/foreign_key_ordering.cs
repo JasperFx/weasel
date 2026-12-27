@@ -85,4 +85,56 @@ public class foreign_key_ordering
         ForeignKeyOrdering.ReferencedFirst([typeof(int), typeof(string)], x => references[x])
             .ShouldBe([typeof(string), typeof(int)]);
     }
+
+    // weasel#972: the order, or the fact that there is a cycle
+
+    [Fact]
+    public void try_referenced_first_gives_the_same_order_as_referenced_first_when_there_is_no_cycle()
+    {
+        string[] items = ["child", "loose", "parent", "grandparent", "orphan"];
+
+        ForeignKeyOrdering.TryReferencedFirst(items, referencesOf, out var ordered).ShouldBeTrue();
+
+        ordered.ShouldBe(ForeignKeyOrdering.ReferencedFirst(items, referencesOf));
+    }
+
+    [Fact]
+    public void try_referenced_first_says_when_two_items_reference_each_other()
+    {
+        var references = new Dictionary<string, string[]> { ["a"] = ["b"], ["b"] = ["a"], ["c"] = [] };
+
+        ForeignKeyOrdering.TryReferencedFirst(["a", "b", "c"], x => references[x], out var ordered).ShouldBeFalse();
+        ordered.ShouldBeNull();
+    }
+
+    [Fact]
+    public void try_referenced_first_finds_a_longer_cycle_reached_from_outside_it()
+    {
+        var references = new Dictionary<string, string[]>
+        {
+            ["entry"] = ["a"], ["a"] = ["b"], ["b"] = ["c"], ["c"] = ["a"]
+        };
+
+        ForeignKeyOrdering.TryReferencedFirst(["entry", "a", "b", "c"], x => references[x], out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void try_referenced_first_does_not_count_a_self_reference_as_a_cycle()
+    {
+        var references = new Dictionary<string, string[]> { ["tree"] = ["tree", "root"], ["root"] = [] };
+
+        ForeignKeyOrdering.TryReferencedFirst(["tree", "root"], x => references[x], out var ordered).ShouldBeTrue();
+        ordered.ShouldBe(["root", "tree"]);
+    }
+
+    [Fact]
+    public void try_referenced_first_ignores_references_outside_the_items_and_follows_the_comparer()
+    {
+        ForeignKeyOrdering.TryReferencedFirst(["CHILD", "Parent", "parent"],
+                x => x.Equals("child", StringComparison.OrdinalIgnoreCase) ? ["PARENT", "elsewhere"] : [],
+                out var ordered, StringComparer.OrdinalIgnoreCase)
+            .ShouldBeTrue();
+
+        ordered.ShouldBe(["Parent", "CHILD"]);
+    }
 }

@@ -1,4 +1,6 @@
 #nullable enable
+using System.Diagnostics.CodeAnalysis;
+
 namespace Weasel.Storage;
 
 /// <summary>
@@ -15,7 +17,8 @@ namespace Weasel.Storage;
 ///         ⚠️ A <b>cycle</b> is left in whatever order the walk reaches it rather than refused. No order
 ///         satisfies two items that reference each other; refusing here would reject a configuration a
 ///         migration's deferral can still handle, and a statement that cannot run would fail on its own
-///         anyway.
+///         anyway. <see cref="TryReferencedFirst{T}" /> says when there is one, for a caller that would
+///         rather leave things as they were.
 ///     </para>
 ///     <para>
 ///         A reference to something not among the items is ignored: it constrains nothing in this set.
@@ -65,6 +68,70 @@ public static class ForeignKeyOrdering
             }
 
             ordered.Add(item);
+        }
+    }
+
+    /// <summary>
+    ///     Every item after the items it references, as <see cref="ReferencedFirst{T}" /> orders them, or
+    ///     <see langword="false" /> when the references form a cycle (weasel#972). Use it where a cycle means "leave
+    ///     things as they are" rather than "any order will do".
+    /// </summary>
+    /// <remarks>
+    ///     An item that references itself is not a cycle here: a self reference constrains nothing about the order
+    ///     between items, so it is ignored, as <see cref="ReferencedFirst{T}" /> ignores it. A reference to something
+    ///     not among the items is ignored too.
+    /// </remarks>
+    /// <param name="items">The items to order.</param>
+    /// <param name="references">What an item references (its foreign keys' targets).</param>
+    /// <param name="ordered">
+    ///     The items in the order <see cref="ReferencedFirst{T}" /> returns, when there is no cycle; otherwise
+    ///     <see langword="null" />.
+    /// </param>
+    /// <param name="comparer">Identity of items; the default comparer when <see langword="null" />.</param>
+    /// <returns><see langword="true" /> unless two or more items reference each other in a cycle.</returns>
+    public static bool TryReferencedFirst<T>(IEnumerable<T> items, Func<T, IEnumerable<T>> references,
+        [NotNullWhen(true)] out IReadOnlyList<T>? ordered, IEqualityComparer<T>? comparer = null) where T : notnull
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(references);
+
+        var list = distinct(items, comparer);
+        var known = canonical(list, comparer);
+        var visited = new HashSet<T>(comparer);
+        var visiting = new HashSet<T>(comparer);
+        var result = new List<T>(list.Count);
+
+        foreach (var item in list)
+        {
+            if (!visit(item))
+            {
+                ordered = null;
+                return false;
+            }
+        }
+
+        ordered = result;
+        return true;
+
+        bool visit(T item)
+        {
+            if (visited.Contains(item)) return true;
+            if (!visiting.Add(item)) return false;
+
+            foreach (var target in references(item))
+            {
+                if (!known.TryGetValue(target, out var referenced)) continue;
+
+                // A self reference says nothing about the order between items.
+                if (known.Comparer.Equals(referenced, item)) continue;
+
+                if (!visit(referenced)) return false;
+            }
+
+            visiting.Remove(item);
+            visited.Add(item);
+            result.Add(item);
+            return true;
         }
     }
 

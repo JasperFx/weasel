@@ -83,6 +83,8 @@ export default defineConfig({
             { text: 'Schema Migrations', link: '/core/schema-migrations' },
             { text: 'Command Builders & Batching', link: '/core/command-builders' },
             { text: 'Version-Checked Deletes', link: '/core/version-checked-deletes' },
+            { text: 'Union Shapes', link: '/core/union-shapes' },
+            { text: 'Foreign Key Write Order', link: '/core/foreign-key-write-order' },
             { text: 'Extension Methods', link: '/core/extension-methods' },
             { text: 'Multi-Tenancy', link: '/core/multi-tenancy' },
             { text: 'Provider Trait Matrix', link: '/core/provider-trait-matrix' },
