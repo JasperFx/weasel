@@ -131,7 +131,7 @@ public class union_shape
         refusal.ShouldContain("Deposited");
 
         var ex = Should.Throw<UnionRefusedException>(() => testFor(shape, typeof(SameShape)));
-        ex.Message.ShouldContain("a stored Deposited can look exactly like a SameShape");
+        ex.Message.ShouldContain("Deposited can look exactly like a union_shape.SameShape");
         ex.Message.ShouldContain("Give the case types distinct property names");
     }
 
@@ -281,7 +281,16 @@ public class union_shape
         matches(deposited, """{"Amount":10}""").ShouldBeTrue();
         matches(deposited, json(new DepositedWithNote(10, "tip"), opts)).ShouldBeTrue();
         matches(deposited, json(new Withdrawn(10, "rent"), opts)).ShouldBeFalse();
-        matches(testFor(shape, typeof(Withdrawn)), """{"Amount":10}""").ShouldBeFalse();
+
+        // ⚠️ The other side of marten#6329: Withdrawn is told from today's Deposited by Note being absent, so it
+        // requires nothing either, and a Deposited row stored before Note existed matches both tests. The stored
+        // JSON cannot say which case such a row was; requiring Reason would instead hide Withdrawn rows from
+        // before a property was added to Withdrawn. Pinned here so a change to the rule is a visible decision.
+        var withdrawn = testFor(shape, typeof(Withdrawn));
+        withdrawn.RequiredProperties.ShouldBeEmpty();
+        withdrawn.AbsentProperties.ShouldBe(["Note"]);
+        matches(withdrawn, """{"Amount":10}""").ShouldBeTrue();
+        matches(withdrawn, json(new DepositedWithNote(10, "tip"), opts)).ShouldBeFalse();
     }
 
     [Fact]
