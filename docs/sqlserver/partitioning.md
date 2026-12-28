@@ -369,6 +369,20 @@ var result = await manager.AddPartitionsToAllTables(logger, database, ["acme"],
 <sup><a href='https://github.com/JasperFx/weasel/blob/master/src/DocSamples/SqlServerPartitioningSamples.cs#L147-L150' title='Snippet source file'>snippet source</a> | <a href='#snippet-sample_ss_split_command_timeout_for_one_call' title='Start of snippet'>anchor</a></sup>
 <!-- endSnippet -->
 
+### Many registrations at once
+
+Registrations and drops through one `ManagedTenantPartitions` instance run one at a time. A burst of
+callers registering new tenants at once, such as the first writes of many new tenants, queue in the
+process, and each call opens its connection only when its turn comes, so the queue holds no pooled
+connections. Before 10.6.2 the callers ran together: they picked the same next ordinal and hit the
+registry's unique index, deadlocked one another's `SPLIT`s, and held a pooled connection each while they
+did, which could empty a small pool. A call that finds its tenants already registered and every boundary
+in place takes its turn without any DDL.
+
+This is within one process. Registrations from several processes against one database still need the
+caller to coordinate them, or to retry when the unique index on the ordinal refuses one, after calling
+`ForceReload()`.
+
 ## Partition Function and Scheme Names
 
 A partition function and a partition scheme belong to the *database*, not to a schema. So Weasel names
