@@ -30,8 +30,9 @@ partial class Build: NukeBuild
             DotNetRestore();
         });
 
+    // weasel#984: a test project neither in LocalGate's GatedProjects nor in NotGated fails the build
     Target Compile => _ => _
-        .DependsOn(Restore)
+        .DependsOn(Restore, VerifyLocalGateCoverage)
         .Executes(() =>
         {
             DotNetBuild(s => s

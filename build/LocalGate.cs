@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Bobcat.Ledger;
 using Bobcat.Supervisor;
+using Bobcat.Supervisor.Progress;
 using FirebirdSql.Data.FirebirdClient;
 using FirebirdSql.Data.Services;
 using Microsoft.Data.SqlClient;
@@ -26,6 +27,16 @@ using static Nuke.Common.Tools.DotNet.DotNetTasks;
 //   ./build.sh LocalGate --framework all          every framework, the CI matrix
 //   ./build.sh LocalGate --gate-workers 6         a smaller worker budget
 //   ./build.sh LocalGate --gate-legs sqlserver2019,firebird3
+//   ./build.sh LocalGate --gate-only SqlServer Core   only the suites whose project name contains one of these
+//
+// Every test project is in the gate or in NotGated, with its reason: VerifyLocalGateCoverage fails the
+// gate, Compile and every CI test target otherwise, so a new suite can't be silently left out (weasel#984).
+//
+// Visibility (weasel#984): every unit's run is published to a Bobcat monitor when one answers at
+// BOBCAT_MONITOR_URL (default http://localhost:5525, critterstack), tagged {BOBCAT_RUN_TAG}/{project}.{framework}
+// so a critterstack plan's gate can wait on it, and the whole gate is reported there as one progress
+// ("Weasel LocalGate"): the gate's build and every unit as steps, the legs after them, and a summary line.
+// The same summary is in artifacts/test-ledger/local.gate.report.txt. BOBCAT_MONITOR=0 turns it off.
 //
 // Each (project, framework) is one unit, run by its own supervisor with the same policy its CI target
 // uses (applyWeaselPolicy), longest first. A unit holds the TRACKS of the servers it touches, and a
@@ -50,7 +61,35 @@ partial class Build
                "sqlserver2019, sqlserver2022, firebird3, firebird4. Each needs its own container")]
     readonly string GateLegs;
 
+    [Parameter("LocalGate: run only the suites whose test project name contains one of these, e.g. --gate-only SqlServer Core")]
+    readonly string[] GateOnly;
+
+    /// <summary>
+    /// Every test project the gate runs, one per suite the eight ci-build-*.yml workflows run. A project
+    /// referencing xunit.v3 that is in neither this list nor <see cref="NotGated"/> fails
+    /// <see cref="VerifyLocalGateCoverage"/>.
+    /// </summary>
+    static readonly string[] GatedProjects =
+    [
+        "Weasel.Postgresql.Tests", "Weasel.CommandLine.Tests", "Weasel.SqlServer.Tests", "Weasel.Firebird.Tests",
+        "Weasel.MySql.Tests", "Weasel.Oracle.Tests", "Weasel.EntityFrameworkCore.Tests", "Weasel.Core.Tests",
+        "Weasel.Sqlite.Tests"
+    ];
+
+    /// <summary>
+    /// Test projects the gate leaves out on purpose, each with its reason. Empty today: every test project
+    /// runs in a workflow, and in the gate.
+    /// </summary>
+    static readonly Dictionary<string, string> NotGated = new(StringComparer.OrdinalIgnoreCase);
+
     AbsolutePath DocSamplesPath => RootDirectory / "src" / "DocSamples" / "DocSamples.csproj";
+
+    /// <summary>
+    /// The AOT analyzer smoke project: IL2026/IL3050 and friends are errors in it, so it fails to build when
+    /// an AOT-clean Weasel.Core API gains an annotation. ci-build-core.yml's unfiltered `dotnet build`
+    /// compiles it on every PR; the gate builds it with the suites so the push gate catches the same thing.
+    /// </summary>
+    AbsolutePath AotSmokePath => RootDirectory / "src" / "Weasel.Core.AotSmoke" / "Weasel.Core.AotSmoke.csproj";
 
     static AbsolutePath testProject(string name) => RootDirectory / "src" / name / $"{name}.csproj";
 
@@ -69,14 +108,37 @@ partial class Build
         });
 
     Target LocalGate => _ => _
-        .Description("Every CI test suite as one local gate (weasel#733). --framework all, --gate-workers N, --gate-legs ...")
+        .Description("Every CI test suite as one local gate (weasel#733). --framework all, --gate-workers N, --gate-legs ..., --gate-only ...")
         .Executes(async () =>
         {
             // Never a lingering MSBuild node that outlives the gate, and holds the box after it.
             Environment.SetEnvironmentVariable("MSBUILDDISABLENODEREUSE", "1");
 
+            verifyLocalGateCoverage();
+
             var frameworks = FrameworkSelection.Parse(Framework);
             var exitCodes = new List<(string Name, int ExitCode)>();
+            var rounds = legRounds();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+
+            // weasel#984: the whole gate on the monitor, beside each unit's own run. Never fails the build:
+            // with no console answering it reports nothing.
+            var progressOptions = new ProgressOptions
+            {
+                By = "build/LocalGate",
+                Repository = "JasperFx/weasel",
+                Steps = { new ProgressStep("suites", "Gate suites") },
+                Log = message => Log.Information("LocalGate progress: {Message:l}", message)
+            };
+            foreach (var round in rounds)
+            {
+                var legName = string.Join("+", round.Select(x => x.Name));
+                progressOptions.Steps.Add(new ProgressStep($"legs-{legName}", $"Gate legs: {legName}"));
+            }
+
+            await using var progress = ProgressReporter.Start(
+                $"Weasel LocalGate ({(string.IsNullOrWhiteSpace(Framework) ? "newest framework" : $"--framework {Framework}")})",
+                progressOptions);
 
             var gate = new GateDeclaration
             {
@@ -90,56 +152,88 @@ partial class Build
                 Build = buildForGate,
                 Configure = (unit, supervisor) =>
                     applyWeaselPolicy(supervisor, previousLedger(unit.Project.Name).KnownDurations()),
+                Progress = progress,
+                ProgressParent = "suites",
                 Log = message => Log.Information("{Message:l}", message)
             };
             if (GateWorkers is { } budget) gate.WorkerBudget = budget;
 
-            gate.Project(testProject("Weasel.Postgresql.Tests"), workers: postgresLanesAllowed())
-                .On("postgres")
-                .LaunchingWith(unit => lanesFor(unit, PostgresLanes));
+            // --gate-only: the suites whose project name contains one of the names. A name that is not in
+            // GatedProjects is a declaration below drifting from the coverage list, never a silent skip.
+            bool wanted(string project)
+            {
+                Assert.True(GatedProjects.Contains(project), $"{project} is declared in LocalGate but not in GatedProjects");
+                return GateOnly is not { Length: > 0 } ||
+                       GateOnly.Any(x => project.Contains(x, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (wanted("Weasel.Postgresql.Tests"))
+            {
+                gate.Project(testProject("Weasel.Postgresql.Tests"), workers: postgresLanesAllowed())
+                    .On("postgres")
+                    .LaunchingWith(unit => lanesFor(unit, PostgresLanes));
+            }
 
             // Postgres-backed despite the name: it shares Weasel.Postgresql.Tests' ConnectionSource and
             // drops real schemas, in the configured database and in `postgres`. One worker, as in CI.
-            gate.Project(testProject("Weasel.CommandLine.Tests")).On("postgres");
+            if (wanted("Weasel.CommandLine.Tests")) gate.Project(testProject("Weasel.CommandLine.Tests")).On("postgres");
 
-            gate.Project(testProject("Weasel.SqlServer.Tests"), workers: 4)
-                .On("sqlserver")
-                .LaunchingWith(unit => lanesFor(unit, SqlServerLanes));
+            if (wanted("Weasel.SqlServer.Tests"))
+            {
+                gate.Project(testProject("Weasel.SqlServer.Tests"), workers: 4)
+                    .On("sqlserver")
+                    .LaunchingWith(unit => lanesFor(unit, SqlServerLanes));
+            }
 
             // Every test class has a database file of its own; isolation by class needs no plumbing.
-            gate.Project(testProject("Weasel.Firebird.Tests"), workers: 4).On("firebird");
+            if (wanted("Weasel.Firebird.Tests")) gate.Project(testProject("Weasel.Firebird.Tests"), workers: 4).On("firebird");
 
-            gate.Project(testProject("Weasel.MySql.Tests")).On("mysql");
-            gate.Project(testProject("Weasel.Oracle.Tests")).On("oracle");
+            if (wanted("Weasel.MySql.Tests")) gate.Project(testProject("Weasel.MySql.Tests")).On("mysql");
+            if (wanted("Weasel.Oracle.Tests")) gate.Project(testProject("Weasel.Oracle.Tests")).On("oracle");
 
             // EF Core touches every engine it has a provider for. Its MySQL tests are compiled out on
             // every framework (Pomelo has no EF Core 10 release), so it holds the Oracle track but not
             // MySQL's.
-            gate.Project(testProject("Weasel.EntityFrameworkCore.Tests"))
-                .On("postgres", "sqlserver", "firebird", "oracle")
-                .LaunchingWith(unit => new MtpWorkerFactory(unit.Executable, efCoreEnvironment()));
+            if (wanted("Weasel.EntityFrameworkCore.Tests"))
+            {
+                gate.Project(testProject("Weasel.EntityFrameworkCore.Tests"))
+                    .On("postgres", "sqlserver", "firebird", "oracle")
+                    .LaunchingWith(unit => new MtpWorkerFactory(unit.Executable, efCoreEnvironment()));
+            }
 
-            gate.Project(testProject("Weasel.Core.Tests"));
-            gate.Project(testProject("Weasel.Sqlite.Tests"));
+            if (wanted("Weasel.Core.Tests")) gate.Project(testProject("Weasel.Core.Tests"));
+            if (wanted("Weasel.Sqlite.Tests")) gate.Project(testProject("Weasel.Sqlite.Tests"));
+
+            Assert.True(gate.Projects.Count > 0, $"--gate-only {string.Join(" ", GateOnly ?? [])} matched no suite. " +
+                                                 $"Suites: {string.Join(", ", GatedProjects)}");
+
+            // A track no selected unit holds is not preflighted, so --gate-only SqlServer needs no Oracle.
+            var held = gate.Projects.SelectMany(p => p.Tracks).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var unheld in gate.Tracks.Where(t => !held.Contains(t.Name)).ToArray()) gate.Tracks.Remove(unheld);
 
             var results = await gate.Run();
             recordGate(results, ledgerJobName);
             exitCodes.Add(("gate", results.ExitCode));
+            progress.Message(gateSummary("Gate", results));
 
             // The optional legs, each against a container of its own, after the gate and built by it.
             // A leg is another server for a suite the gate already ran, and a declaration holds a
             // project once, so legs run in rounds of at most one leg per project.
-            foreach (var round in legRounds())
+            foreach (var round in rounds)
             {
                 var legGate = new GateDeclaration
                 {
                     Frameworks = frameworks,
                     Configuration = Configuration,
-                    SkipBuild = results.AbortReason is null,
+                    // Built by the gate unless it stopped short, or --gate-only left the leg's suite out of it
+                    SkipBuild = results.AbortReason is null &&
+                                round.All(leg => gate.Projects.Any(p => p.Name == leg.Project)),
                     Build = buildForGate,
                     DurationsPath = null,
                     Configure = (unit, supervisor) =>
                         applyWeaselPolicy(supervisor, previousLedger(unit.Project.Name).KnownDurations()),
+                    Progress = progress,
+                    ProgressParent = $"legs-{string.Join("+", round.Select(x => x.Name))}",
                     Log = message => Log.Information("{Message:l}", message)
                 };
                 if (GateWorkers is { } legBudget) legGate.WorkerBudget = legBudget;
@@ -155,6 +249,7 @@ partial class Build
                 var legResults = await legGate.Run();
                 recordGate(legResults, $"local-{name}");
                 exitCodes.Add((name, legResults.ExitCode));
+                progress.Message(gateSummary($"Legs {name}", legResults));
             }
 
             if (exitCodes.Count > 1)
@@ -164,6 +259,9 @@ partial class Build
             }
 
             var worst = exitCodes.Max(x => x.ExitCode);
+            await progress.Finish(worst == 0 ? ProgressFinish.Done : ProgressFinish.Failed,
+                $"Weasel LocalGate is {(worst == 0 ? "green" : "red")} in {humanize(clock.Elapsed)}", worst);
+
             Assert.True(worst == 0, $"The local gate exited {worst}; the report above names every unit " +
                                     $"(artifacts/test-ledger/{fileNameSafe(ledgerJobName)}.gate.report.txt)");
         });
@@ -181,7 +279,7 @@ partial class Build
 
         foreach (var framework in request.Frameworks)
         {
-            foreach (var project in request.Projects.Select(p => p.Path).Append((string)DocSamplesPath))
+            foreach (var project in request.Projects.Select(p => p.Path).Append((string)DocSamplesPath).Append((string)AotSmokePath))
             {
                 ct.ThrowIfCancellationRequested();
                 DotNetBuild(s => s
@@ -194,6 +292,64 @@ partial class Build
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>The gate's (or a round of legs') result in one line, for the progress and the log.</summary>
+    static string gateSummary(string name, GateResults results) =>
+        $"{name}: {results.Units.Count} unit(s), {results.Clean.Count} clean, {results.Flaky.Count} flaky, " +
+        $"{results.Failed.Count} failed, {results.Indeterminate.Count} indeterminate, {results.NotRun.Count} not run; " +
+        $"{humanize(results.Duration)} ({humanize(results.SequentialDuration)} one after the other) on " +
+        $"{results.WorkerBudget} worker(s), exit code {results.ExitCode}";
+
+    static string humanize(TimeSpan span) => span.TotalHours >= 1
+        ? $"{(int)span.TotalHours}h{span.Minutes:00}m{span.Seconds:00}s"
+        : $"{(int)span.TotalMinutes}m{span.Seconds:00}s";
+
+    Target VerifyLocalGateCoverage => _ => _
+        .Description("weasel#984: fails when a test project is neither a LocalGate suite nor in NotGated (build/LocalGate.cs)")
+        .Executes(verifyLocalGateCoverage);
+
+    /// <summary>
+    /// Every project referencing xunit.v3 directly or through Tests.Build.props, in Weasel.slnx or under
+    /// src/, is in <see cref="GatedProjects"/> or <see cref="NotGated"/>. Run by the gate, by Compile and by
+    /// every CI test target (RunSupervised), so a new suite left out of the gate fails CI as well.
+    /// </summary>
+    static void verifyLocalGateCoverage()
+    {
+        var fromSolution = System.Text.RegularExpressions.Regex
+            .Matches(File.ReadAllText(RootDirectory / "Weasel.slnx"), @"Path=""([^""]+\.csproj)""")
+            .Select(m => (string)(RootDirectory / m.Groups[1].Value.Replace('\\', '/')));
+        var underSrc = Directory.EnumerateFiles(RootDirectory / "src", "*.csproj", SearchOption.AllDirectories)
+            .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}") &&
+                        !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"));
+
+        var testProjects = fromSolution.Concat(underSrc)
+            .Select(Path.GetFullPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(p => File.Exists(p) && System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(p),
+                @"Include=""xunit\.v3""|Tests\.Build\.props", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .Select(Path.GetFileNameWithoutExtension)
+            .OrderBy(x => x, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.True(testProjects.Length > 0,
+            "Found no xUnit v3 test project in Weasel.slnx or src/. That is a broken guard, not a clean one.");
+
+        var missing = testProjects
+            .Where(p => !GatedProjects.Contains(p, StringComparer.OrdinalIgnoreCase) && !NotGated.ContainsKey(p))
+            .ToArray();
+        var stale = GatedProjects.Where(p => !File.Exists(testProject(p))).ToArray();
+
+        Assert.True(missing.Length == 0 && stale.Length == 0,
+            (missing.Length > 0
+                ? $"Test project(s) neither in LocalGate's GatedProjects nor in NotGated (build/LocalGate.cs): {string.Join(", ", missing)}. " +
+                  "Give each a CI test target and a workflow, and declare it in LocalGate and GatedProjects, or add it to NotGated with the reason. "
+                : "") +
+            (stale.Length > 0 ? $"GatedProjects names project(s) with no project file: {string.Join(", ", stale)}." : ""));
+
+        Log.Information("LocalGate covers {Gated} of {Total} test project(s); {NotGated} in NotGated",
+            testProjects.Count(p => GatedProjects.Contains(p, StringComparer.OrdinalIgnoreCase)), testProjects.Length,
+            NotGated.Count);
     }
 
     /// <summary>

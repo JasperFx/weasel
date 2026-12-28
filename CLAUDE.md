@@ -450,13 +450,20 @@ docker compose up -d                       # the gate never starts, stops or res
 ./build.sh LocalGate --framework all       # net10.0 and net11.0: the CI matrix
 ./build.sh LocalGate --gate-workers 6      # worker budget across all suites (default: half the cores)
 ./build.sh LocalGate --gate-legs sqlserver2019,sqlserver2022,firebird3,firebird4
+./build.sh LocalGate --gate-only SqlServer Core   # only the suites whose project name contains one of these
 ./build.sh CompileDocSamples               # the docs samples alone
+./build.sh VerifyLocalGateCoverage         # every test project is in the gate or in NotGated
 ```
+
+**The rule (weasel#984):** on a day CI is off, a push to `master` is gated by a green
+`./build.sh LocalGate --framework all` on the commit being pushed. Run it under the machine lock on a shared box,
+against Weasel's own containers (below), and say in the commit or PR that it was the gate.
 
 What it does, in order: preflights every server by a **real connection** (Postgres also creates the
 configured database if it is missing; Oracle's listener answers long before its PDB opens, so a port
 check is not enough), restores the solution once and builds exactly the test projects plus
-`src/DocSamples` for each framework (a broken docs sample fails the gate), then runs one supervisor per
+`src/DocSamples` and `src/Weasel.Core.AotSmoke` for each framework (a broken docs sample fails the gate, and so
+does an AOT-clean Weasel.Core API gaining an annotation, which ci-build-core.yml's full build catches), then runs one supervisor per
 `(project, framework)` unit, longest first, and prints one line per unit plus the full report of any
 unit that was not clean. Exit code is the worst unit's; every unit runs even when one is red.
 
@@ -496,8 +503,19 @@ unit that was not clean. Exit code is the worst unit's; every unit runs even whe
   amd64 only; on Apple silicon they run under Rosetta.
 - **Records.** Each unit's ledger and run report land in `artifacts/test-ledger/` as the CI targets'
   do (`local.<project>.<tfm>.*`), so the next run balances lanes on them, plus the gate's own report
-  (`local.gate.report.txt`); `.bobcat/gate-durations.json` (gitignored) orders the next run. Units
-  publish to a Bobcat monitor under `$BOBCAT_RUN_TAG/<unit>` when one is listening.
+  (`local.gate.report.txt`); `.bobcat/gate-durations.json` (gitignored) orders the next run.
+- **Visibility in the Bobcat monitor (weasel#984).** Every unit's run is published to a Bobcat monitor when one
+  answers at `BOBCAT_MONITOR_URL` (default `http://localhost:5525`, critterstack), tagged
+  `{BOBCAT_RUN_TAG}/<project>.<tfm>`, so a critterstack plan's gate can wait on it: set
+  `BOBCAT_RUN_TAG={plan}/{node}` exactly as the plan gives it. The whole gate is published there too, as one
+  progress ("Weasel LocalGate"): the gate's build and every unit as steps (each following its unit's run live),
+  a step per round of legs, and a summary line per gate (units, clean, flaky, failed, indeterminate, not run,
+  durations, exit code). With no `BOBCAT_RUN_TAG` the units are tagged under the progress id.
+  `BOBCAT_MONITOR=0` turns all of it off; on a CI runner nothing listens and nothing is sent.
+- **Every test project is in the gate.** A project referencing `xunit.v3` (directly or through
+  `Tests.Build.props`) in `Weasel.slnx` or under `src/` must be in `GatedProjects` or in `NotGated` with its
+  reason (`build/LocalGate.cs`). `VerifyLocalGateCoverage` checks it, and runs in the gate, in `Compile` and at
+  the start of every CI test target, so a new suite left out of the gate fails CI too.
 - **Wall clock** on an 18-core Apple silicon machine (budget 9 workers), newest framework: about
   **1m00s-1m20s warm** (incremental build included) against about 2m-2m45s for the same units one after
   the other, and about 2m with a cold build. Firebird and SQL Server (40-55s on 4 lanes) and Oracle
