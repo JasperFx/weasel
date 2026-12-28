@@ -84,6 +84,13 @@ public class ManagedTenantPartitions: FeatureSchemaBase, ISqlServerPartitioning,
     // across database round trips inside InitializeAsync.
     private readonly object _registryLock = new();
 
+    // weasel#981: one registration (or drop) at a time through this instance. The next ordinal comes from the
+    // in-memory map, and every call SPLITs every table, so concurrent callers picked the same ordinal, deadlocked
+    // one another's SPLITs and consumed each other's NEXT USED filegroup. It is taken BEFORE the connection is
+    // opened, so a caller waiting its turn holds no pooled connection. Always taken ahead of _semaphore, never
+    // inside it.
+    private readonly SemaphoreSlim _provisioningLock = new(1, 1);
+
     /// <summary>
     ///     Create a managed tenant partition strategy backed by a registry table.
     /// </summary>
@@ -530,18 +537,39 @@ public class ManagedTenantPartitions: FeatureSchemaBase, ISqlServerPartitioning,
             throw new ArgumentException("tenantId must not be null or empty", nameof(tenantId));
         }
 
-        await using var conn = database.CreateConnection();
-        await conn.OpenAsync(token).ConfigureAwait(false);
+        return await provisionOneAtATimeAsync(async () =>
+        {
+            await using var conn = database.CreateConnection();
+            await conn.OpenAsync(token).ConfigureAwait(false);
 
-        await InitializeAsync(conn, token).ConfigureAwait(false);
+            await InitializeAsync(conn, token).ConfigureAwait(false);
 
-        var ordinal = await upsertTenantAsync(conn, tenantId, token).ConfigureAwait(false);
+            var ordinal = await upsertTenantAsync(conn, tenantId, token).ConfigureAwait(false);
 
-        await splitTablesForNewOrdinalsAsync(logger, database, conn, SplitCommandTimeout, token).ConfigureAwait(false);
+            await splitTablesForNewOrdinalsAsync(logger, database, conn, SplitCommandTimeout, token)
+                .ConfigureAwait(false);
 
-        await conn.CloseAsync().ConfigureAwait(false);
+            await conn.CloseAsync().ConfigureAwait(false);
 
-        return ordinal;
+            return ordinal;
+        }, token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Runs a registration or a drop with no other running through this instance (weasel#981). The wait comes
+    ///     before <paramref name="provision" /> opens its connection.
+    /// </summary>
+    private async Task<T> provisionOneAtATimeAsync<T>(Func<Task<T>> provision, CancellationToken token)
+    {
+        await _provisioningLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await provision().ConfigureAwait(false);
+        }
+        finally
+        {
+            _provisioningLock.Release();
+        }
     }
 
     /// <summary>
@@ -587,7 +615,18 @@ public class ManagedTenantPartitions: FeatureSchemaBase, ISqlServerPartitioning,
     ///     The command timeout for each SPLIT in this call. Null leaves them on the connection's command
     ///     timeout. Zero, a negative value or <see cref="Timeout.InfiniteTimeSpan" /> means no limit.
     /// </param>
-    public async Task<TenantPartitionAddResult> AddPartitionsToAllTables(
+    public Task<TenantPartitionAddResult> AddPartitionsToAllTables(
+        ILogger logger,
+        IDatabase<SqlConnection> database,
+        IEnumerable<string> tenantIds,
+        TimeSpan? splitCommandTimeout,
+        CancellationToken token)
+    {
+        return provisionOneAtATimeAsync(
+            () => addTenantsAsync(logger, database, tenantIds, splitCommandTimeout, token), token);
+    }
+
+    private async Task<TenantPartitionAddResult> addTenantsAsync(
         ILogger logger,
         IDatabase<SqlConnection> database,
         IEnumerable<string> tenantIds,
@@ -628,7 +667,16 @@ public class ManagedTenantPartitions: FeatureSchemaBase, ISqlServerPartitioning,
     ///     ordinal is a no-op; re-registering with a different ordinal throws,
     ///     because existing rows would keep the old ordinal.
     /// </summary>
-    public async Task<TenantPartitionAddResult> AddPartitionsToAllTables(
+    public Task<TenantPartitionAddResult> AddPartitionsToAllTables(
+        ILogger logger,
+        IDatabase<SqlConnection> database,
+        IReadOnlyDictionary<string, int> tenantOrdinals,
+        CancellationToken token)
+    {
+        return provisionOneAtATimeAsync(() => addTenantOrdinalsAsync(logger, database, tenantOrdinals, token), token);
+    }
+
+    private async Task<TenantPartitionAddResult> addTenantOrdinalsAsync(
         ILogger logger,
         IDatabase<SqlConnection> database,
         IReadOnlyDictionary<string, int> tenantOrdinals,
@@ -672,7 +720,16 @@ public class ManagedTenantPartitions: FeatureSchemaBase, ISqlServerPartitioning,
     ///     to know (or persist) which ordinal a bucket owns, because the bucket key
     ///     itself round-trips through the registry (weasel#391).
     /// </remarks>
-    public async Task<TenantPartitionAddResult> AddPartitionsToAllTables(
+    public Task<TenantPartitionAddResult> AddPartitionsToAllTables(
+        ILogger logger,
+        IDatabase<SqlConnection> database,
+        IReadOnlyDictionary<string, string?> tenantBuckets,
+        CancellationToken token)
+    {
+        return provisionOneAtATimeAsync(() => addTenantBucketsAsync(logger, database, tenantBuckets, token), token);
+    }
+
+    private async Task<TenantPartitionAddResult> addTenantBucketsAsync(
         ILogger logger,
         IDatabase<SqlConnection> database,
         IReadOnlyDictionary<string, string?> tenantBuckets,
@@ -908,6 +965,20 @@ public class ManagedTenantPartitions: FeatureSchemaBase, ISqlServerPartitioning,
             return;
         }
 
+        await provisionOneAtATimeAsync(async () =>
+        {
+            await dropTenantsAsync(logger, database, tenants, behavior, token).ConfigureAwait(false);
+            return true;
+        }, token).ConfigureAwait(false);
+    }
+
+    private async Task dropTenantsAsync(
+        ILogger logger,
+        IDatabase<SqlConnection> database,
+        string[] tenants,
+        TenantDropBehavior behavior,
+        CancellationToken token)
+    {
         await using var conn = database.CreateConnection();
         await conn.OpenAsync(token).ConfigureAwait(false);
 
