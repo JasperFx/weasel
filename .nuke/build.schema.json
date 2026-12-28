@@ -42,7 +42,8 @@
         "TestOracle",
         "TestPostgresql",
         "TestSqlite",
-        "TestSqlServer"
+        "TestSqlServer",
+        "VerifyLocalGateCoverage"
       ]
     },
     "Verbosity": {
@@ -135,6 +136,13 @@
         "GateLegs": {
           "type": "string",
           "description": "LocalGate: optional CI legs to run after the gate, comma-separated: sqlserver2019, sqlserver2022, firebird3, firebird4. Each needs its own container"
+        },
+        "GateOnly": {
+          "type": "array",
+          "description": "LocalGate: run only the suites whose test project name contains one of these, e.g. --gate-only SqlServer Core",
+          "items": {
+            "type": "string"
+          }
         },
         "GateWorkers": {
           "type": [

@@ -7,8 +7,10 @@
     <!-- Build-only: build/SupervisedTests.cs drives the CI test projects through Bobcat's
          supervisor (JasperFx/bobcat#565). Referenced by build/build.csproj alone, never by a
          shipped package or a test project. The supervisor drives the test executables over
-         Microsoft.Testing.Platform's wire protocol and never loads them. -->
-    <PackageVersion Include="Bobcat.Supervisor" Version="1.0.0" />
+         Microsoft.Testing.Platform's wire protocol and never loads them. 1.5.0 (from 1.0.0) for the gate's
+         ProgressReporter (bobcat#905), the whole-gate summary LocalGate publishes to the monitor (weasel#984);
+         the version Wolverine's build uses. -->
+    <PackageVersion Include="Bobcat.Supervisor" Version="1.5.0" />
     <PackageVersion Include="coverlet.collector" Version="6.0.4" />
     <PackageVersion Include="Meziantou.Analyzer" Version="2.0.260" />
     <PackageVersion Include="Microsoft.VisualStudio.Threading.Analyzers" Version="17.12.19" />

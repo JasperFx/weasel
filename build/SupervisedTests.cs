@@ -107,6 +107,9 @@ partial class Build
     /// <param name="isolation">Per-lane isolation; null when the suite needs none at this worker count.</param>
     void RunSupervised(string projectName, int workers = 1, LaneIsolation isolation = null)
     {
+        // weasel#984: every CI test leg fails when a test project is left out of the local gate
+        verifyLocalGateCoverage();
+
         var projectPath = RootDirectory / "src" / projectName / $"{projectName}.csproj";
         var failed = new List<string>();
 
