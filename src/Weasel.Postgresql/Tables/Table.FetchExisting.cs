@@ -53,7 +53,18 @@ FROM (
       -- Appended rather than inserted: readIndexesAsync reads positionally, so a column added
       -- anywhere above would shift every existing read. pg_get_indexdef renders an invalid index
       -- exactly like a valid one, so without this nothing distinguished the two (weasel#503).
-      idx.indisvalid           AS is_valid
+      idx.indisvalid           AS is_valid,
+      -- The functions the index calls, with their schemas. pg_get_indexdef leaves the schema off
+      -- a function the connection finds through its search_path, and that alone does not say
+      -- which function it is.
+      ARRAY(
+          SELECT DISTINCT quote_ident(fn.nspname) || '.' || quote_ident(f.proname)
+          FROM pg_depend AS d
+            JOIN pg_proc AS f ON f.oid = d.refobjid
+            JOIN pg_namespace AS fn ON fn.oid = f.pronamespace
+          WHERE d.classid = 'pg_class'::regclass AND d.objid = i.oid
+            AND d.refclassid = 'pg_proc'::regclass
+      )                        AS functions
     FROM pg_index AS idx
       JOIN pg_class AS i
         ON i.oid = idx.indexrelid
@@ -434,12 +445,14 @@ order by column_index;
             var tableName = await reader.GetFieldValueAsync<string>(2, ct).ConfigureAwait(false);
             var ddl = await reader.GetFieldValueAsync<string>(4, ct).ConfigureAwait(false);
             var isValid = await reader.GetFieldValueAsync<bool>(12, ct).ConfigureAwait(false);
+            var functions = await reader.GetFieldValueAsync<string[]>(13, ct).ConfigureAwait(false);
 
 
             if (Identifier.Schema == schemaName && Identifier.Name == tableName)
             {
                 var index = IndexDefinition.Parse(ddl);
                 index.IsValidInDatabase = isValid;
+                index.ReadFunctionsWithoutSchema(ddl, functions);
 
                 existing.Indexes.Add(index);
             }

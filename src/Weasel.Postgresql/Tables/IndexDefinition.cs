@@ -19,6 +19,10 @@ public partial class IndexDefinition: ITableIndex
     [GeneratedRegex(@"\(\s+")]
     private static partial Regex OpenParenSpacesRegex();
 
+    // The schema of a qualified name as quote_ident() writes it, with the dot
+    [GeneratedRegex(@"^(?:""(?:[^""]|"""")*""|[^.""]*)\.")]
+    private static partial Regex SchemaPrefixRegex();
+
     [GeneratedRegex(@"\s+\)")]
     private static partial Regex SpacesCloseParenRegex();
 
@@ -149,6 +153,41 @@ public partial class IndexDefinition: ITableIndex
     ///     schema that does not do what it says.
     /// </remarks>
     internal bool IsValidInDatabase { get; set; } = true;
+
+    /// <summary>
+    ///     The functions, as <c>schema.name</c>, that this index calls and that PostgreSQL printed without their schema.
+    ///     Only ever set while reading an existing table.
+    /// </summary>
+    /// <remarks>
+    ///     <c>pg_get_indexdef</c> leaves the schema off when the connection finds the function through its
+    ///     <c>search_path</c>, so an index declared with <c>app.fold(body)</c> comes back as <c>fold(body)</c>. The
+    ///     comparison may only treat the two as equal for the function the index really calls: its namesake in another
+    ///     schema makes a different index.
+    /// </remarks>
+    private string[] _functionsWithoutSchema = [];
+
+    internal void ReadFunctionsWithoutSchema(string ddl, string[] functions)
+        => _functionsWithoutSchema = functions.Where(x => !callOf(x).IsMatch(ddl)).ToArray();
+
+    // A call of exactly this function: not the end of a longer name, and not the start of one
+    private static Regex callOf(string function)
+        => new($@"(?<![\w$.""]){Regex.Escape(function)}(?=\s*\()", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    ///     This definition in the form to compare with <paramref name="actual" />, which was read from the database:
+    ///     without the schema of a function that PostgreSQL printed without it.
+    /// </summary>
+    private string canonicizeDdlFor(IndexDefinition actual, Table parent)
+    {
+        var sql = ToDDL(parent);
+        foreach (var function in actual._functionsWithoutSchema)
+        {
+            var schema = SchemaPrefixRegex().Match(function).Length;
+            sql = callOf(function).Replace(sql, x => x.Value.Substring(schema));
+        }
+
+        return CanonicizeDdl(sql, parent.Identifier.Schema);
+    }
 
     // Define the columns part of the index definition
     public virtual string[]? Columns { get; set; }
@@ -1067,7 +1106,7 @@ public partial class IndexDefinition: ITableIndex
             (actual.Mask, _, _) = removeSortOrderFromExpression(expectedExpression);
         }
 
-        var expectedSql = CanonicizeDdl(this, parent);
+        var expectedSql = canonicizeDdlFor(actual, parent);
 
         var actualSql = CanonicizeDdl(actual, parent);
 
@@ -1090,7 +1129,7 @@ public partial class IndexDefinition: ITableIndex
             (actual.Mask, _, _) = removeSortOrderFromExpression(expectedExpression);
         }
 
-        var expectedSql = CanonicizeDdl(this, parent);
+        var expectedSql = canonicizeDdlFor(actual, parent);
 
         var actualSql = CanonicizeDdl(actual, parent);
 
