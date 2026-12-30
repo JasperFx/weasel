@@ -602,7 +602,10 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
             autoCreate = AutoCreate.CreateOrUpdate;
         }
 
-        var objects = AllObjects().ToArray();
+        // The features as they are now. One that is added while this apply runs, by a document type another thread uses
+        // for the first time, is not in these objects and must not be marked as checked with them.
+        var features = BuildFeatureSchemas();
+        var objects = features.SelectMany(x => x.Objects).ToArray();
 
         assertValidIdentifiers(objects);
 
@@ -638,7 +641,7 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
                     .HasStampAsync(conn, Migrator, fingerprint, ct).ConfigureAwait(false);
                 if (stamped)
                 {
-                    MarkAllFeaturesAsChecked();
+                    markAsChecked(features);
                     return SchemaPatchDifference.None;
                 }
             }
@@ -681,7 +684,7 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
                         .HasStampAsync(conn, Migrator, fingerprint, ct).ConfigureAwait(false);
                     if (stamped)
                     {
-                        MarkAllFeaturesAsChecked();
+                        markAsChecked(features);
                         await globalLock.ReleaseLock(conn, ct).ConfigureAwait(false);
                         holdsGlobalLock = false;
                         return SchemaPatchDifference.None;
@@ -716,7 +719,7 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
                     // Every feature, or none: which feature a failed statement belonged to is not known
                     // here. A feature left unchecked costs one catalog read on its first use, which then
                     // applies it on its own and caches it only if that apply is clean.
-                    MarkAllFeaturesAsChecked();
+                    markAsChecked(features);
                 }
 
                 await globalLock.ReleaseLock(conn, ct).ConfigureAwait(false);
@@ -853,7 +856,12 @@ public abstract class DatabaseBase<TConnection>: IDatabase<TConnection>, IDataba
 
     public void MarkAllFeaturesAsChecked()
     {
-        foreach (var feature in BuildFeatureSchemas()) _checks[feature.StorageType] = true;
+        markAsChecked(BuildFeatureSchemas());
+    }
+
+    private void markAsChecked(IFeatureSchema[] features)
+    {
+        foreach (var feature in features) _checks[feature.StorageType] = true;
     }
 
     /// <returns>

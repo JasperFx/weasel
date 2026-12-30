@@ -11,6 +11,10 @@ namespace Weasel.Postgresql.Tests.Storage;
 ///     shared <see cref="VersionCheckedDeleteScenarios" />. The operations run as one <c>NpgsqlBatch</c>,
 ///     as Marten sends a unit of work.
 /// </summary>
+/// <remarks>
+///     The tables are in the public schema, which tests of the "public schema" collection drop.
+/// </remarks>
+[Collection("public schema")]
 public class version_checked_deletes_against_postgresql: VersionCheckedDeleteScenarios
 {
     protected override IVersionCheckedDeleteDialect Dialect => PostgresqlVersionCheckedDeleteDialect.Instance;
