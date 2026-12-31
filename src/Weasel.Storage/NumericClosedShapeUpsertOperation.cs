@@ -37,8 +37,14 @@ public sealed class NumericClosedShapeUpsertOperation<TDoc, TId>: ClosedShapeUps
         _revisions = revisions;
     }
 
+    protected override bool RefusesWithoutARow => !IgnoreConcurrencyViolation && Revision != 0;
+
+    protected override System.Exception CreateRefusal()
+        => NumericRevisionConcurrency.ExceptionFor(typeof(TDoc), _id);
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         var parameters = builder.AppendWithDbParameters(_descriptor.UpsertSql, '?');
         var slot = BindPreOnConflictParameters(parameters, session);
 
@@ -54,6 +60,7 @@ public sealed class NumericClosedShapeUpsertOperation<TDoc, TId>: ClosedShapeUps
         slot = bindRevision(parameters, slot);
         slot = _descriptor.BindStreamVersionTenant(parameters, slot, _tenantId);
         bindRevision(parameters, slot);
+        WriteRefusalGuardEnd(builder);
     }
 
     private int bindRevision(DbParameter[] parameters, int slot)

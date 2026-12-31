@@ -21,7 +21,7 @@ namespace Weasel.Storage;
 /// the right kind of op against the session. Subclasses inherit the same
 /// role choice.
 /// </remarks>
-public abstract class ClosedShapeUpsertOperation<TDoc, TId>: IDocumentStorageOperation, IRevisionedOperation, IIdentifiedOperation<TDoc, TId>, JasperFx.Core.Exceptions.IExceptionTransform
+public abstract class ClosedShapeUpsertOperation<TDoc, TId>: IDocumentStorageOperation, IRevisionedOperation, IIdentifiedOperation<TDoc, TId>, JasperFx.Core.Exceptions.IExceptionTransform, IServerDecidedOperation
     where TDoc : notnull
     where TId : notnull
 {
@@ -126,8 +126,49 @@ public abstract class ClosedShapeUpsertOperation<TDoc, TId>: IDocumentStorageOpe
     /// </summary>
     protected abstract int BindClientSideBinder(DbParameter[] parameters, int slot, IDocumentMetadataBinder<TDoc> binder, IStorageSession session);
 
+    // marten#6564: a refusal this operation would collect in PostprocessAsync can be raised by the database
+    // instead, so that the unit of work's COMMIT can travel in its batch. See IServerDecisionDialect.
+    private long _refusalToken;
+
+    /// <summary>Whether <c>PostprocessAsync</c> refuses the unit of work when no row comes back.</summary>
+    protected virtual bool RefusesWithoutARow => false;
+
+    /// <summary>The exception <c>PostprocessAsync</c> collects when no row comes back.</summary>
+    protected virtual System.Exception CreateRefusal()
+        => new InvalidOperationException($"{GetType().Name} does not refuse without a row");
+
+    public bool CanDecideOnServer(bool raiseRefusals)
+        => !RefusesWithoutARow || (raiseRefusals && _descriptor.Dialect.ServerDecision != null);
+
+    public void DecideOnServer()
+    {
+        if (RefusesWithoutARow && _descriptor.Dialect.ServerDecision != null && _refusalToken == 0)
+        {
+            _refusalToken = Weasel.Core.ServerRefusalTokens.Next();
+        }
+    }
+
+    /// <summary>Write what goes before the statement when the database raises this operation's refusal.</summary>
+    protected void WriteRefusalGuardStart(ICommandBuilder builder)
+    {
+        if (_refusalToken != 0) _descriptor.Dialect.ServerDecision!.WriteRefusalGuardStart(builder);
+    }
+
+    /// <summary>Write what goes after the statement when the database raises this operation's refusal.</summary>
+    protected void WriteRefusalGuardEnd(ICommandBuilder builder)
+    {
+        if (_refusalToken != 0) _descriptor.Dialect.ServerDecision!.WriteRefusalGuardEnd(builder, _refusalToken);
+    }
+
     public bool TryTransform(System.Exception original, out System.Exception? transformed)
     {
+        if (_refusalToken != 0 && _descriptor.Dialect.ServerDecision!.TryReadRefusal(original, out var token) &&
+            token == _refusalToken)
+        {
+            transformed = CreateRefusal();
+            return true;
+        }
+
         if (_descriptor.ExceptionTransform is { } t)
         {
             return t.TryTransform(original, _descriptor.TableName, typeof(TDoc), _id!, out transformed);

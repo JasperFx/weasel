@@ -161,7 +161,7 @@ public static class OperationBatchExecutor
         ArgumentNullException.ThrowIfNull(options);
 
         await executeBatchAsync(operations, null, null, executeReader, options.Walk, options.SurplusResultSets,
-            options.Listener, token).ConfigureAwait(false);
+            options.Listener, token, commitsTransaction: options.CommitsTransaction).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -198,7 +198,8 @@ public static class OperationBatchExecutor
         ArgumentNullException.ThrowIfNull(options);
 
         await executeBatchAsync(operations, batch, null, t => executeReader(batch, t), options.Walk,
-            options.SurplusResultSets, options.Listener, token, options.StatementCompletion).ConfigureAwait(false);
+            options.SurplusResultSets, options.Listener, token, options.StatementCompletion,
+            options.CommitsTransaction).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -222,13 +223,14 @@ public static class OperationBatchExecutor
         ArgumentNullException.ThrowIfNull(options);
 
         await executeBatchAsync(operations, null, command, t => executeReader(command, t), options.Walk,
-            options.SurplusResultSets, options.Listener, token).ConfigureAwait(false);
+            options.SurplusResultSets, options.Listener, token,
+            commitsTransaction: options.CommitsTransaction).ConfigureAwait(false);
     }
 
     private static async Task executeBatchAsync(IReadOnlyList<IStorageOperation> operations, DbBatch? batch,
         DbCommand? command, Func<CancellationToken, Task<DbDataReader>> executeReader, ResultSetWalk walk,
         SurplusResultSetPolicy surplus, IOperationBatchListener? listener, CancellationToken token,
-        Func<DbBatchCommand, bool?>? statementCompletion = null)
+        Func<DbBatchCommand, bool?>? statementCompletion = null, bool commitsTransaction = false)
     {
         if (operations.Count == 0)
         {
@@ -269,6 +271,13 @@ public static class OperationBatchExecutor
         }
 
         listener?.OnSuccess(context!);
+
+        // marten#6564: the COMMIT at the end of the batch already ran
+        if (commitsTransaction && exceptions.Count > 0)
+        {
+            throw new Weasel.Core.CommittedBatchException(
+                exceptions.Count == 1 ? exceptions[0] : new AggregateException(exceptions));
+        }
 
         ThrowIfAny(exceptions);
     }

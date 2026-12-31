@@ -38,8 +38,12 @@ public sealed class OptimisticClosedShapeUpdateOperation<TDoc, TId>: ClosedShape
         _newVersion = SequentialGuid.NextPostgresOrder();
     }
 
+    protected override System.Exception CreateRefusal()
+        => new ConcurrencyException(typeof(TDoc), _id);
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         var parameters = builder.AppendWithDbParameters(_descriptor.UpdateSql, '?');
         var slot = BindPreConcurrencyParameters(parameters, session);
 
@@ -57,6 +61,7 @@ public sealed class OptimisticClosedShapeUpdateOperation<TDoc, TId>: ClosedShape
             parameters[slot].Value = DBNull.Value;
         }
         _descriptor.Dialect.SetParameterType(parameters[slot], StorageColumnType.Guid);
+        WriteRefusalGuardEnd(builder);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)
