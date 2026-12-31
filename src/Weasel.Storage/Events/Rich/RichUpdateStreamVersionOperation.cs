@@ -21,8 +21,13 @@ internal sealed class RichUpdateStreamVersionOperation: UpdateStreamVersionOpera
         _descriptor = descriptor;
     }
 
+    // marten#6564: the dialect's statement ends with "returning version", so it can be guarded
+    protected override IServerDecisionDialect? ServerDecision => _descriptor.Dialect?.ServerDecision;
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         _descriptor.ConfigureUpdateStreamVersionCommand(builder, Stream);
+        WriteRefusalGuardEnd(builder);
     }
 }
