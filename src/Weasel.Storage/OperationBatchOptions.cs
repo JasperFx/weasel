@@ -54,6 +54,14 @@ public sealed class OperationBatchOptions
     public IOperationBatchListener? Listener { get; init; }
 
     /// <summary>
+    ///     marten#6564: the batch ends with the <c>COMMIT</c> of its transaction (see
+    ///     <see cref="ServerDecidedBatch.ConfigureWithCommit" />). An exception an operation's postprocessing
+    ///     collects then arrives after the commit, so the executor throws it inside a
+    ///     <see cref="Weasel.Core.CommittedBatchException" />, which a store must never replay. Off by default.
+    /// </summary>
+    public bool CommitsTransaction { get; init; }
+
+    /// <summary>
     ///     Whether a <see cref="System.Data.Common.DbBatchCommand" /> has completed in the batch now
     ///     executing: <see langword="true" /> if it has, <see langword="false" /> if it has not,
     ///     <see langword="null" /> when the command says nothing either way — a statement that cannot fail,

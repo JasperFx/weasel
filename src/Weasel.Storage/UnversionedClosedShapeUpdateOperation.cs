@@ -28,12 +28,18 @@ public sealed class UnversionedClosedShapeUpdateOperation<TDoc, TId>: ClosedShap
     {
     }
 
+    protected override System.Exception CreateRefusal()
+        => _descriptor.CreateMissingDocumentException?.Invoke(typeof(TDoc), _id!)
+           ?? new InvalidOperationException($"Nonexistent document {typeof(TDoc).FullName}: {_id}");
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         var parameters = builder.AppendWithDbParameters(_descriptor.UpdateSql, '?');
         // Off mode has no trailing concurrency-guard slot — we just consume
         // data + binders + id + tenant + partition PK.
         BindPreConcurrencyParameters(parameters, session);
+        WriteRefusalGuardEnd(builder);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)

@@ -275,3 +275,53 @@ The asymmetry with `string` is intentional rather than an oversight. See weasel#
 | Single query or command | `CommandBuilderBase` / provider `DbCommandBuilder` |
 | Multiple commands in one round trip | `BatchBuilder` |
 | Schema introspection (internal) | `DbCommandBuilder` via `ConfigureQueryCommand()` |
+
+## Carrying the COMMIT in the Batch <Badge type="tip" text="10.7" />
+
+A unit of work that sends its statements in one batch and then commits pays a second network round trip for the
+`COMMIT`. When nothing in the batch can be refused by application code reading an answer, the `COMMIT` can be the
+batch's last statement instead: the database skips the rest of a batch after the first error, so it only runs when
+everything before it succeeded. Npgsql already sends `BEGIN` in the same round trip as the first command, so on
+PostgreSQL the whole unit of work is one round trip.
+
+The pieces, all additive:
+
+| Type | Package | What it does |
+|------|---------|--------------|
+| `IServerDecisionDialect` | Weasel.Core | The dialect's `BeginStatement` (or `null` when the driver sends it for free), `CommitStatement`, and the refusal guard |
+| `PostgresqlServerDecision.Instance` | Weasel.Postgresql | PostgreSQL's implementation |
+| `CommittedBatchException` | Weasel.Core | Thrown when reading results fails after the batch's `COMMIT` ran. Never replay it |
+| `IServerDecidedOperation` | Weasel.Storage | An operation that can leave its refusal to the database |
+| `ServerDecidedBatch` | Weasel.Storage | `CanCommitWithBatch`, `Prepare` and `ConfigureWithCommit` |
+| `OperationBatchOptions.CommitsTransaction` | Weasel.Storage | Tells `OperationBatchExecutor` the batch committed |
+| `IStorageDialect.ServerDecision` | Weasel.Storage | `null` by default; a store's dialect returns its `IServerDecisionDialect` |
+
+An operation that refuses when no row comes back, like an optimistic concurrency check or an insert that found the
+id taken, can move that refusal into SQL. The refusal guard wraps its statement so that PostgreSQL raises an error
+carrying a token when the statement changes no row, and the operation's exception transform turns that error back
+into the exception it always raised. The closed-shape insert, update and upsert operations in Weasel.Storage do this
+when the store passes `raiseRefusals: true` to `ServerDecidedBatch.CanCommitWithBatch`. Without it they keep the
+separate `COMMIT`.
+
+```csharp
+if (ServerDecidedBatch.CanCommitWithBatch(operations, raiseRefusals: true))
+{
+    var builder = new BatchBuilder();
+    ServerDecidedBatch.ConfigureWithCommit(builder, operations, session, PostgresqlServerDecision.Instance);
+
+    var batch = builder.Compile();
+    batch.Connection = connection;
+    batch.Transaction = transaction;
+
+    await OperationBatchExecutor.ExecuteAsync(batch, operations, (b, t) => b.ExecuteReaderAsync(t),
+        new OperationBatchOptions { CommitsTransaction = true }, token);
+
+    // No CommitAsync(): the batch committed. On an exception, roll back as usual.
+}
+```
+
+SQL Server is not implemented yet. There `SqlConnection.BeginTransaction` is a round trip of its own, so the batch
+would open the transaction itself with `SET XACT_ABORT ON; BEGIN TRANSACTION` and end with `COMMIT TRANSACTION`,
+with no `SqlTransaction` object. `XACT_ABORT` makes an error skip the `COMMIT` and roll back, the refusal guard
+would be a `THROW` with the token in its message, and the reader has to be drained before anything counts as
+committed, which `OperationBatchExecutor` already does.

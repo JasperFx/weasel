@@ -30,8 +30,12 @@ public sealed class UnversionedClosedShapeInsertOperation<TDoc, TId>: ClosedShap
     {
     }
 
+    protected override System.Exception CreateRefusal()
+        => new DocumentAlreadyExistsException(null, typeof(TDoc), _id);
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         var parameters = builder.AppendWithDbParameters(_descriptor.InsertSql, '?');
         var slot = BindLeadingParameters(parameters, session);
 
@@ -42,6 +46,7 @@ public sealed class UnversionedClosedShapeInsertOperation<TDoc, TId>: ClosedShap
             binder.BindParameter(parameters[slot], _document, session);
             slot++;
         }
+        WriteRefusalGuardEnd(builder);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)

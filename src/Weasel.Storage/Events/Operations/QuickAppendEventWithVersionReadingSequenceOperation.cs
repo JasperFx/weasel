@@ -21,8 +21,18 @@ namespace Weasel.Storage;
 /// no-data operation rather than deriving from it because <see cref="NoDataReturnedCall"/> sits on
 /// <see cref="AppendEventOperationBase"/>, and that marker is what tells the batch reader not to read a result.
 /// </remarks>
-internal sealed class QuickAppendEventWithVersionReadingSequenceOperation: IStorageOperation, IExceptionTransform, IDisposable
+internal sealed class QuickAppendEventWithVersionReadingSequenceOperation: IStorageOperation, IExceptionTransform, IDisposable,
+    IServerDecidedOperation
 {
+    // marten#6564: it only reads the sequence and never refuses, so its save can carry the COMMIT. Offered only with
+    // raiseRefusals, the stores' opt-in, so that the default set of one-trip saves stays what it was.
+    public bool CanDecideOnServer(bool raiseRefusals) => raiseRefusals;
+
+    public void DecideOnServer()
+    {
+        // Its SQL is the same either way
+    }
+
     private readonly QuickAppendEventWithVersionOperation _inner;
 
     public QuickAppendEventWithVersionReadingSequenceOperation(QuickAppendEventWithVersionOperation inner)

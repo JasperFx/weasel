@@ -37,8 +37,12 @@ public sealed class OptimisticClosedShapeInsertOperation<TDoc, TId>: ClosedShape
         _newVersion = SequentialGuid.NextPostgresOrder();
     }
 
+    protected override System.Exception CreateRefusal()
+        => new DocumentAlreadyExistsException(null, typeof(TDoc), _id);
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         var parameters = builder.AppendWithDbParameters(_descriptor.InsertSql, '?');
         var slot = BindLeadingParameters(parameters, session);
 
@@ -56,6 +60,7 @@ public sealed class OptimisticClosedShapeInsertOperation<TDoc, TId>: ClosedShape
             }
             slot++;
         }
+        WriteRefusalGuardEnd(builder);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)

@@ -94,4 +94,11 @@ public interface IStorageDialect
     {
         parameter.Value = value.ToArray();
     }
+
+    /// <summary>
+    ///     marten#6564: how this dialect lets a unit of work carry its own <c>COMMIT</c> and raise refusals in
+    ///     SQL, or <see langword="null" /> (the default) when it does not. The closed-shape operations that
+    ///     refuse without a row only offer <see cref="IServerDecidedOperation" /> when this is set.
+    /// </summary>
+    Weasel.Core.IServerDecisionDialect? ServerDecision => null;
 }

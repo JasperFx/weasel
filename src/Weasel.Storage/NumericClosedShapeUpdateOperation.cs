@@ -34,8 +34,12 @@ public sealed class NumericClosedShapeUpdateOperation<TDoc, TId>: ClosedShapeUpd
         _revisions = revisions;
     }
 
+    protected override System.Exception CreateRefusal()
+        => NumericRevisionConcurrency.ExceptionFor(typeof(TDoc), _id);
+
     public override void ConfigureCommand(ICommandBuilder builder, IStorageSession session)
     {
+        WriteRefusalGuardStart(builder);
         var parameters = builder.AppendWithDbParameters(_descriptor.UpdateSql, '?');
         var slot = BindPreConcurrencyParameters(parameters, session);
 
@@ -52,6 +56,7 @@ public sealed class NumericClosedShapeUpdateOperation<TDoc, TId>: ClosedShapeUpd
         slot = _descriptor.BindStreamVersionTenant(parameters, slot + 1, _tenantId);
         parameters[slot].Value = revisionValue;
         _descriptor.Dialect.SetParameterType(parameters[slot], revisionColumnType);
+        WriteRefusalGuardEnd(builder);
     }
 
     public override async Task PostprocessAsync(DbDataReader reader, IList<Exception> exceptions, CancellationToken token)
