@@ -63,7 +63,8 @@ WHERE i.owner = :schemaName
   AND i.table_name = :tableName
   AND NOT EXISTS (
       SELECT 1 FROM all_constraints c
-      WHERE c.owner = i.owner AND c.index_name = i.index_name AND c.constraint_type = 'P'
+      WHERE c.owner = i.table_owner AND c.table_name = i.table_name
+        AND c.index_name = i.index_name AND c.constraint_type = 'P'
   )";
 
     private const string IndexExpressionSql = @"
@@ -88,7 +89,8 @@ WHERE ic.index_owner = :indexOwner
   AND ic.table_name = :tableName
   AND NOT EXISTS (
       SELECT 1 FROM all_constraints c
-      WHERE c.owner = i.owner AND c.index_name = i.index_name AND c.constraint_type = 'P'
+      WHERE c.owner = i.table_owner AND c.table_name = i.table_name
+        AND c.index_name = i.index_name AND c.constraint_type = 'P'
   )
 ORDER BY ic.index_name, ic.column_position";
 
